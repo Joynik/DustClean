@@ -1,0 +1,15 @@
+[package]
+name = "my-project"
+version = "0.1.0"
+edition = "2024"
+
+[package.metadata.cargo-machete]
+ignored = []
+
+[dependencies]
+gpui = "0.3.0"
+gpui-component = "1.2.0"
+
+[dependencies.gpui_platform]
+version = "0.3.0"
+features = ["font-kit", "inspector", "test-support", "wayland", "x11"]
