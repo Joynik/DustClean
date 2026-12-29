@@ -17,10 +17,10 @@ shell = "sh -o errexit -c"
 [vars]
 rust_directory = "."
 rust_binary = ""
-gpui_app_name = ""
+gpui_app_name = "DustClean"
 gpui_bundle_id = ""
 gpui_app_version = "0.1.0"
-gpui_icon = ""
+gpui_icon = "assets/icons/icon.icns"
 
 
 # kitflow:begin task.help

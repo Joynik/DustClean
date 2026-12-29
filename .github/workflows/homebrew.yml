@@ -1,0 +1,129 @@
+name: Update Homebrew tap
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    secrets:
+      HOMEBREW_TAP_SSH_KEY:
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published DustClean tag
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dustclean-homebrew
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: >-
+      github.repository == 'Joynik/DustClean' &&
+      (github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - name: Check the latest published DMG and its SHA-256
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}$ ]]
+          release="$RUNNER_TEMP/dustclean-release.json"
+          gh api "repos/$GH_REPO/releases/latest" > "$release"
+          if [[ "$(jq -er .tag_name "$release")" != "$VERSION" ]]; then
+            echo "Skipping $VERSION because the latest release has changed."
+            exit 0
+          fi
+          checksum=$(jq -er --arg name "DustClean-$VERSION-macos-arm64.dmg" '
+            [.assets[] | select(.name == $name and .state == "uploaded" and .size > 0)]
+            | select(length == 1) | .[0].digest
+            | select(test("^sha256:[0-9a-f]{64}$")) | split(":")[1]
+          ' "$release")
+          echo "checksum=$checksum" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.release.outputs.checksum != ''
+        with:
+          repository: Joynik/homebrew-tap
+          ref: main
+          ssh-key: ${{ secrets.HOMEBREW_TAP_SSH_KEY }}
+
+      - name: Add or update joynik/tap/dustclean
+        if: steps.release.outputs.checksum != ''
+        env:
+          CHECKSUM: ${{ steps.release.outputs.checksum }}
+        run: |
+          set -euo pipefail
+          cask=Casks/dustclean.rb
+          if [[ -f "$cask" ]]; then
+            current=$(awk -F '"' '/^  version "/ { print $2; exit }' "$cask")
+            [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            if [[ "$(printf '%s\n' "$VERSION" "$current" | sort -V | tail -1)" != "$VERSION" ]]; then
+              echo "Keeping newer cask $current."
+              exit 0
+            fi
+          fi
+
+          cat > "$cask" <<CASK
+          cask "dustclean" do
+            version "$VERSION"
+            sha256 "$CHECKSUM"
+
+            url "https://github.com/Joynik/DustClean/releases/download/#{version}/DustClean-#{version}-macos-arm64.dmg"
+            name "DustClean"
+            desc "Preview and clean selected files, folders and developer caches"
+            homepage "https://github.com/Joynik/DustClean"
+
+            livecheck do
+              url :url
+              strategy :github_latest
+            end
+
+            depends_on arch: :arm64
+            depends_on :macos
+
+            app "DustClean.app"
+          end
+          CASK
+          ruby -c "$cask"
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("README.md")
+          lines = path.read_text().splitlines(keepends=True)
+          if not any("joynik/tap/dustclean" in line for line in lines):
+              row = ("| [dustclean](https://github.com/Joynik/DustClean) "
+                     "| Preview and clean selected files, folders and developer caches "
+                     "| `brew install --cask joynik/tap/dustclean` |\n")
+              start = lines.index("## Available casks\n")
+              entries = [i for i in range(start, lines.index("## Available formulae\n", start))
+                         if lines[i].startswith("| [")]
+              index = next((i for i in entries if lines[i] > row), entries[-1] + 1)
+              lines.insert(index, row)
+              path.write_text("".join(lines))
+          PY
+
+          git add -- "$cask" README.md
+          git diff --cached --check
+          if git diff --cached --quiet; then
+            echo "DustClean $VERSION is already up to date."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "chore(dustclean): update to $VERSION"
+          git pull --rebase origin main
+          git push origin HEAD:main
