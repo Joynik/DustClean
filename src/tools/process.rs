@@ -9,10 +9,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileId(u64, u64, i64, i64);
+
+impl FileId {
+    fn from_metadata(m: &fs::Metadata) -> Self {
+        Self(m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+    }
+    fn key(self) -> String {
+        format!("{:x}.{:x}.{:x}.{:x}", self.0, self.1, self.2, self.3)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Binary {
     pub path: PathBuf,
-    identity: (u64, u64, i64, i64),
+    identity: FileId,
+    launcher: Option<(PathBuf, String)>,
 }
 const PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 impl Binary {
@@ -37,7 +50,7 @@ impl Binary {
     pub(super) fn same_file(&self, other: &Self) -> bool {
         self.identity == other.identity
     }
-    pub fn open(path: PathBuf) -> Result<Self> {
+    fn trusted(path: &Path) -> Result<fs::Metadata> {
         let actual = path.canonicalize()?;
         for ancestor in actual.ancestors().chain(path.ancestors()) {
             let m = fs::metadata(ancestor)?;
@@ -48,12 +61,45 @@ impl Binary {
                 "Untrusted executable"
             );
         }
-        let m = fs::metadata(&path)?;
+        Ok(fs::metadata(path)?)
+    }
+    pub fn open(path: PathBuf) -> Result<Self> {
+        let m = Self::trusted(&path)?;
         ensure!(m.is_file() && m.mode() & 0o111 != 0, "Not executable");
         Ok(Self {
             path,
-            identity: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            identity: FileId::from_metadata(&m),
+            launcher: None,
         })
+    }
+    pub(super) fn with_launcher(mut self, jar: PathBuf) -> Result<Self> {
+        let metadata = Self::trusted(&jar)?;
+        ensure!(
+            metadata.is_file()
+                && jar.canonicalize()? == jar
+                && self.path.canonicalize()? == self.path,
+            "Invalid Gradle installation"
+        );
+        let key = format!(
+            "{}#{}:{}",
+            self.path.display(),
+            self.identity.key(),
+            FileId::from_metadata(&metadata).key()
+        );
+        self.launcher = Some((jar, key));
+        Ok(self)
+    }
+    // Only compare this value with a fresh discovery. Never open it as a path.
+    pub(super) fn gradle_selection(&self) -> Option<&str> {
+        self.launcher.as_ref().map(|(_, key)| key.as_str())
+    }
+    pub(super) fn verify(&self) -> Result<()> {
+        let mut current = Self::open(self.path.clone())?;
+        if let Some((jar, _)) = &self.launcher {
+            current = current.with_launcher(jar.clone())?;
+        }
+        ensure!(*self == current, "Executable changed");
+        Ok(())
     }
     pub fn probe(&self, args: &[&str]) -> Result<String> {
         self.read(
@@ -75,10 +121,7 @@ impl Binary {
         age: Option<u32>,
         secs: u64,
     ) -> Result<(bool, String)> {
-        ensure!(
-            *self == Self::open(self.path.clone())?,
-            "Executable changed"
-        );
+        self.verify()?;
         let mut cmd = Command::new(&self.path);
         let bin = self.path.parent().context("Missing executable directory")?;
         cmd.args(args)

@@ -30,10 +30,9 @@ pub(super) fn choice(id: impl Into<ElementId>, selected: bool, cx: &App) -> Butt
                     .hover(t.sidebar_accent.blend(blue.opacity(0.09)))
                     .active(t.sidebar_accent.blend(blue.opacity(0.16))),
             )
-            .bg(t.sidebar_accent)
-            .font_weight(FontWeight::SEMIBOLD);
+            .bg(t.sidebar_accent);
     }
-    button
+    button.font_weight(FontWeight::NORMAL)
 }
 
 pub(super) fn segments(cx: &App) -> Div {

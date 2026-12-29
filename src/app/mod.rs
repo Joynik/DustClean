@@ -402,8 +402,9 @@ impl Workspace {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let selected =
-            self.page == page || page == Page::Settings && self.page == Page::ToolSettings;
+            self.page == page || self.page == Page::ToolSettings && page == self.tool_parent();
         ui::choice(("nav", page as usize), selected, cx)
+            .when(selected, |b| b.font_weight(FontWeight::SEMIBOLD))
             .h(px(36.))
             .w_full()
             .accessibility_label(label)
@@ -425,7 +426,7 @@ impl Workspace {
                 s.tools.review = None;
                 s.tools.input = None;
                 s.tools.retry.clear();
-                if page == Page::Tools && !s.tools.loaded {
+                if page == Page::Tools && !s.tools.loaded() {
                     s.detect(cx)
                 }
                 s.editor = None;
@@ -511,6 +512,15 @@ impl Workspace {
             .gap_2()
             .border_b_1()
             .border_color(cx.theme().border)
+            .when(self.page == Page::ToolSettings, |d| {
+                d.child(
+                    Button::new("tool-back")
+                        .ghost()
+                        .icon(Icon::new(Glyph::ArrowLeft))
+                        .label(l.back())
+                        .on_click(cx.listener(|s, _, _, cx| s.leave_tool_settings(cx))),
+                )
+            })
             .child(
                 h_flex()
                     .flex_1()
@@ -646,6 +656,8 @@ impl Render for Workspace {
                     s.tools.review = None
                 } else if s.tools.input.is_some() {
                     s.tools.input = None
+                } else if s.page == Page::ToolSettings {
+                    s.leave_tool_settings(cx);
                 } else {
                     s.editor = None
                 }

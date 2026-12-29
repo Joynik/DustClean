@@ -1,5 +1,6 @@
 mod catalog;
 mod docker;
+mod gradle;
 mod process;
 mod python;
 use crate::{cleanup::Control, history::Summary};
@@ -26,6 +27,12 @@ pub struct Tool {
     pub interpreters: Vec<Interpreter>,
 }
 impl Tool {
+    pub fn gradle_selection(&self) -> Option<&str> {
+        self.bin.gradle_selection()
+    }
+    pub fn gradle_configured(&self, options: &Options) -> bool {
+        options.project.is_some() && self.gradle_selection().unwrap_or_default() == options.value
+    }
     pub fn ready(&self) -> bool {
         self.bin.path.file_name().is_some_and(|s| s != "docker") || self.engine.is_some()
     }
@@ -64,8 +71,11 @@ fn version(bin: &Binary, op: Op) -> Result<String> {
         .take(100)
         .collect())
 }
-fn help(bin: &Binary, op: &Operation, version: &str) -> Result<String> {
-    let args: &[&str] = match op.id {
+// Each tool gets its own cache. Several operations can share a help command,
+// but each still needs to check its own required flags.
+type HelpCache = BTreeMap<&'static [&'static str], Option<String>>;
+fn help(bin: &Binary, op: &Operation, version: &str, cache: &mut HelpCache) -> Result<String> {
+    let args: &'static [&'static str] = match op.id {
         Builder => &["builder", "prune", "--help"],
         Buildx => &["buildx", "prune", "--help"],
         Images => &["image", "prune", "--help"],
@@ -92,7 +102,11 @@ fn help(bin: &Binary, op: &Operation, version: &str) -> Result<String> {
             return bin.probe(&args);
         }
     };
-    let text = bin.probe(args)?;
+    let text = cache
+        .entry(args)
+        .or_insert_with(|| bin.probe(args).ok())
+        .as_ref()
+        .context("Help unavailable")?;
     let required: &[&str] = match op.id {
         Builder | Images | Containers | Networks => &["--force"],
         Buildx => &["--force", "--builder"],
@@ -114,59 +128,54 @@ fn help(bin: &Binary, op: &Operation, version: &str) -> Result<String> {
         required.iter().all(|word| text.contains(word)),
         "Unsupported command"
     );
-    Ok(text)
+    Ok(text.clone())
 }
-pub fn discover() -> Detected {
-    let mut found = Detected::new();
+/// The first operation defines the executable and version probe for a tool.
+pub fn catalog_tools() -> impl Iterator<Item = &'static Operation> {
+    let mut seen = std::collections::BTreeSet::new();
+    CATALOG.iter().filter(move |op| seen.insert(op.tool))
+}
 
-    for op in CATALOG {
-        if found.contains_key(op.tool) {
-            continue;
-        }
-        if op.id == Pip {
-            if let Some(tool) = python::discover(op, python::directories()) {
-                found.insert(op.tool, tool);
-            }
-            continue;
-        }
-        let Some(bin) = Binary::find(op.program) else {
-            continue;
-        };
-        let Ok(version) = version(&bin, op.id) else {
-            continue;
-        };
-        let engine = (op.tool == "Docker")
-            .then(|| Engine::inspect(&bin).ok())
-            .flatten();
-        let repositories = if op.id == Poetry {
-            bin.probe(&["cache", "list"])
-                .unwrap_or_default()
-                .lines()
-                .filter(|v| simple(v))
-                .map(str::to_owned)
-                .collect()
-        } else {
-            vec![]
-        };
-        let mut capabilities = BTreeMap::new();
-        for item in CATALOG.iter().filter(|item| item.tool == op.tool) {
-            if let Ok(text) = help(&bin, item, &version) {
-                capabilities.insert(item.id, text);
-            }
-        }
-        found.insert(
-            op.tool,
-            Tool {
-                bin,
-                engine,
-                version,
-                help: capabilities,
-                repositories,
-                interpreters: vec![],
-            },
-        );
+pub fn detect_tool(op: &Operation) -> Option<Tool> {
+    if op.id == Pip {
+        return python::discover(op, python::directories());
     }
-    found
+    let (bin, version) = Binary::find(op.program)
+        .and_then(|bin| version(&bin, op.id).ok().map(|v| (bin, v)))
+        .or_else(|| {
+            if op.id != Gradle {
+                return None;
+            }
+            gradle::discover()
+        })?;
+    let engine = (op.tool == "Docker")
+        .then(|| Engine::inspect(&bin).ok())
+        .flatten();
+    let repositories = if op.id == Poetry {
+        bin.probe(&["cache", "list"])
+            .unwrap_or_default()
+            .lines()
+            .filter(|v| simple(v))
+            .map(str::to_owned)
+            .collect()
+    } else {
+        vec![]
+    };
+    let mut capabilities = BTreeMap::new();
+    let mut cache = HelpCache::new();
+    for item in CATALOG.iter().filter(|item| item.tool == op.tool) {
+        if let Ok(text) = help(&bin, item, &version, &mut cache) {
+            capabilities.insert(item.id, text);
+        }
+    }
+    Some(Tool {
+        bin,
+        engine,
+        version,
+        help: capabilities,
+        repositories,
+        interpreters: vec![],
+    })
 }
 
 fn quote(s: &str) -> String {
@@ -200,7 +209,7 @@ impl Command {
             .age
             .map(|d| format!("MISE_CACHE_PRUNE_AGE={d}d "))
             .unwrap_or_default();
-        format!(
+        let command = format!(
             "{env}{} {}",
             quote(&self.bin.path.to_string_lossy()),
             self.args
@@ -208,7 +217,15 @@ impl Command {
                 .map(|s| quote(s))
                 .collect::<Vec<_>>()
                 .join(" ")
-        )
+        );
+        if self.project.is_some() {
+            format!(
+                "(cd -- {} && {command})",
+                quote(&self.cwd.to_string_lossy())
+            )
+        } else {
+            command
+        }
     }
     pub fn cwd(&self) -> &Path {
         &self.cwd
@@ -217,6 +234,9 @@ impl Command {
         self.volume.as_ref().map(|v| v.name.as_str())
     }
     fn valid(&self) -> Result<()> {
+        if self.op == Gradle {
+            self.bin.verify()?;
+        }
         if let Some(path) = &self.project {
             ensure!(
                 self.identity == Some(project_identity(path)?),
@@ -245,6 +265,12 @@ fn words(s: &str) -> Vec<String> {
 }
 pub fn compose(tool: &Tool, op: &Operation, o: &Options) -> Result<Command> {
     let id = op.id;
+    if id == Gradle {
+        ensure!(
+            tool.gradle_configured(o),
+            "Choose a project for this Gradle distribution"
+        );
+    }
     let help = tool.help.get(&id).context("Unsupported command")?;
     let mut args = words(op.args);
     let mut dry = None;
@@ -504,6 +530,9 @@ pub fn execute_checked(
         }) {
             summary.skipped += 1;
             summary.error(format!("{} — {e}", cmd.tool));
+        } else if control.stopped() {
+            summary.stopped = true;
+            break;
         } else {
             let (ok, text) = cmd
                 .bin

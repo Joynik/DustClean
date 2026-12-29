@@ -447,7 +447,8 @@ impl Settings {
                 ensure!(
                     o.value.is_empty()
                         || (op.parameter()
-                            || op.id == Pip && std::path::Path::new(&o.value).is_absolute())
+                            || matches!(op.id, Pip | Gradle)
+                                && std::path::Path::new(&o.value).is_absolute())
                             && !o.value.starts_with('-')
                             && !o.value.chars().any(char::is_control),
                     "Invalid option"

@@ -108,6 +108,141 @@ esac
     print("Python session selection passed")
 
 
+def check_progressive_tools(binary, root):
+    mock = root / "bin"
+    mock.mkdir()
+    (root / "config.toml").write_text('version = 1\n[tools]\nhidden = ["uv"]\n')
+    release = root / "release"
+    docker = mock / "docker"
+    docker.write_text(f"""#!/bin/sh
+echo start >> "{root}/starts"
+while [ ! -f "{release}" ]; do sleep 0.05; done
+exit 1
+""")
+    npm = mock / "npm"
+    npm.write_text(f"""#!/bin/sh
+case "$*" in
+    --version) echo '11.0.0';;
+    'cache --help') echo help >> "{root}/help"; echo 'clean npx rm';;
+    *) exit 1;;
+esac
+""")
+    for program in (docker, npm):
+        program.chmod(0o700)
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(root), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+
+        def buttons():
+            return {e["label"]: e for e in send("find role:button")["elements"] if e["visible"]}
+
+        try:
+            click("Tools")
+            until(lambda: (root / "starts").exists())
+            rows = buttons()
+            assert "Docker" in rows and "npm" in rows, "Blank while Docker is being checked"
+            assert "uv" not in rows
+            assert rows["Rescan"]["disabled"] and rows["Preview…"]["disabled"]
+            click("npm")
+            until(lambda: any(label.startswith("Clean · ") and not button["disabled"]
+                              for label, button in buttons().items()))
+            assert (root / "help").read_text().splitlines() == ["help"]
+            click("Folders")
+            click("Tools")
+            assert buttons()["Rescan"]["disabled"]
+            release.touch()
+            until(lambda: not buttons()["Rescan"]["disabled"])
+            assert "Docker" not in buttons() and "npm" in buttons()
+            assert (root / "starts").read_text().splitlines() == ["start"]
+        finally:
+            release.touch()
+            send("quit")
+    print("Progressive tool discovery passed")
+
+
+def check_reset_during_detection(binary, root):
+    mock = root / "bin"
+    mock.mkdir()
+    release = root / "release"
+    docker = mock / "docker"
+    docker.write_text(f"""#!/bin/sh
+touch "{root}/waiting"
+while [ ! -f "{release}" ]; do sleep 0.05; done
+touch "{root}/returned"
+exit 1
+""")
+    npm = mock / "npm"
+    npm.write_text('#!/bin/sh\necho "11.0.0 clean"\n')
+    for exe in (docker, npm):
+        exe.chmod(0o700)
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(root), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            click("Tools")
+            until(lambda: (root / "waiting").exists())
+            click("npm")
+            click("Settings")
+            send("scroll 500 350 0 -800")
+            click("Reset…")
+            click("Apply settings")
+            release.touch()
+            until(lambda: (root / "returned").exists())
+            send("wait 300")
+            click("Tools")
+            until(lambda: not send("find id:detect")["elements"][0]["disabled"])
+            assert send("find label:npm")["elements"], "Reset lost completed tools"
+            assert send("find id:inspect")["elements"][0]["disabled"], "Empty preview"
+            click("npm")
+            send('click "label:Package cache"')
+            assert send("find id:clean-npm")["elements"][0]["disabled"], "Empty tool command"
+        finally:
+            release.touch()
+            send("quit")
+    print("Reset during tool discovery passed")
+
+
+def check_tool_controls(binary, root):
+    mock = root / "bin"
+    mock.mkdir()
+    config = root / "config.toml"
+    config.write_text('version = 1\n[tools]\nselected = ["npm"]\n[tools.options.npx]\nenabled = true\n')
+    for name, output in [("npm", "11.0.0 clean"), ("mise", "mise 2026.1 cache")]:
+        program = mock / name
+        program.write_text(f'#!/bin/sh\necho "{output}"\n')
+        program.chmod(0o700)
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1016x700",
+               DUSTCLEAN_CONFIG_DIR=str(root), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            click("Tools")
+            click("npm")
+            op = '"label:Entire npx cache"'
+            assert send(f"find {op}")["elements"][0]["checked"]
+            send(f"click {op}")
+            box = send(f"find {op}")["elements"][0]
+            assert not box["checked"] and box["disabled"]
+            click("Preview…")
+            click("Cancel")
+            click("Settings · mise")
+            click("Custom…")
+            send("type 17")
+            click("Done")
+            until(lambda: "days = 17" in config.read_text())
+            click("Rescan")
+            until(lambda: not send("find id:detect")["elements"][0]["disabled"])
+            assert not send(f"find {op}")["elements"][0]["checked"]
+        finally:
+            send("quit")
+    print("Tool selection and pending input passed")
+
+
 def check_folders(binary, root):
     import tomllib
 
@@ -165,6 +300,61 @@ def check_folders(binary, root):
         finally:
             send("quit")
     print("Folder dialogs and insertion passed")
+
+
+def check_navigation(binary, root):
+    profile = root / "profile"
+    profile.mkdir()
+    (profile / "config.toml").write_text('version = 1\nsidebar = 248\n')
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(profile))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            click("Settings")
+            for action in ("Done", "Back", "escape"):
+                send("scroll 490 390 0 -800")
+                click("Tool settings")
+                if action == "escape":
+                    send("key escape")
+                else:
+                    click(action)
+                send("wait 120")
+                assert any(e["label"] in ("English", "Import") for e in
+                           send("find role:button")["elements"]), "Left Settings"
+        finally:
+            send("quit")
+    print("Settings navigation passed")
+
+
+def check_gradle(binary, root):
+    cache = root / ".gradle/wrapper/dists/gradle-9.6.0-bin/local"
+    install = cache / "gradle-9.6.0"
+    (install / "bin").mkdir(parents=True)
+    (install / "lib").mkdir()
+    (install / "lib/gradle-launcher-9.6.0.jar").touch()
+    (cache / "gradle-9.6.0-bin.zip.ok").touch()
+    program = install / "bin/gradle"
+    program.write_text(f'#!/bin/sh\ntouch "{root}/unexpected"\n')
+    program.chmod(0o700)
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(root), HOME=str(root), GRADLE_USER_HOME=str(root / ".gradle"))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            click("Tools")
+            click("Gradle")
+            assert not (root / "unexpected").exists()
+            click("Settings · Gradle")
+            click("Back")
+            click("Settings · Gradle")
+            click("Done")
+            click("Gradle")
+        finally:
+            send("quit")
+    print("Gradle wrapper detection passed")
 
 
 def exercise(binary, root):
@@ -266,7 +456,8 @@ esac
 
 
 if __name__ == "__main__":
-    for check in (check_folders,):
+    for check in (check_tool_controls, check_reset_during_detection, check_progressive_tools,
+                  check_navigation, check_gradle, check_folders):
         with TemporaryDirectory(dir="/private/tmp") as path:
             check(Path(sys.argv[1]).resolve(strict=True), Path(path))
     with TemporaryDirectory(dir="/private/tmp") as path:

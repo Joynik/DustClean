@@ -110,7 +110,7 @@ pub(super) fn discover(op: &Operation, dirs: Vec<PathBuf>) -> Option<Tool> {
                 || version.len() > 64
                 || version.contains('\n')
                 || bin.probe(&["-m", "pip", "--version"]).is_err()
-                || help(&bin, op, &version).is_err()
+                || help(&bin, op, &version, &mut super::HelpCache::new()).is_err()
             {
                 continue;
             }

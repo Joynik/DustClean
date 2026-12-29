@@ -22,6 +22,7 @@ gpui_kit::assets::icon_assets!(
         FolderOpen,
         ChevronRight,
         ArrowUpDown,
+        ArrowLeft,
         ArrowDownAZ,
         ArrowDownWideNarrow,
         GripVertical,

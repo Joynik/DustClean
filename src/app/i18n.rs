@@ -95,8 +95,8 @@ messages! {
     pick_keep:"Choose exceptions…","Выбрать исключения…","Вибрати винятки…";
     inside:"Select items inside this folder.","Выберите объекты внутри этой папки.","Виберіть об’єкти в цій папці.";
     reset:"Reset…","Сбросить…","Скинути…";
-    export:"Export…","Экспорт…","Експорт…";
-    import:"Import…","Импорт…","Імпорт…";
+    export:"Export","Экспорт","Експорт";
+    import:"Import","Импорт","Імпорт";
     apply:"Apply settings","Применить настройки","Застосувати налаштування";
     changes:"Review settings changes","Проверьте изменения настроек","Перевірте зміни налаштувань";
     before:"Current","Сейчас","Зараз";
@@ -116,6 +116,7 @@ messages! {
     project_note:"This operation can run project code.","Операция может выполнить код проекта.","Операція може виконати код проєкту.";
     stage_left:"Could not remove temporary folder","Не удалось убрать временную папку","Не вдалося прибрати тимчасову папку";
     warnings:"Warnings","Предупреждения","Попередження";
+    checking:"Checking…","Проверка…","Перевірка…";
     not_detected:"Not detected","Не найден","Не знайдено";
     unavailable:"Unavailable or unsupported","Недоступно или не поддерживается","Недоступно або не підтримується";
     tool_note:"Commands bypass Trash. They choose files at run time. Folder exclusions do not apply.","Команды обходят Корзину и выбирают файлы при запуске. Исключения папок не действуют.","Команди оминають Смітник і вибирають файли під час запуску. Винятки папок не діють.";
@@ -181,6 +182,9 @@ messages! {
     recovery:"Restore settings","Восстановление настроек","Відновлення налаштувань";
     close_hint:"Stop after the current operation and close DustClean? Completed actions cannot be undone.","Остановить очистку после текущей операции и закрыть DustClean? Уже выполненные действия отменить нельзя.","Зупинити очищення після поточної операції й закрити DustClean? Виконані дії скасувати неможливо.";
     seconds:"s","с","с";
+    back:"Back","Назад","Назад";
+    configure:"Configure","Настроить","Налаштувати";
+    choose_project:"Choose a trusted project in tool settings.","Выберите доверенный проект в настройках инструмента.","Виберіть довірений проєкт у налаштуваннях інструмента.";
     add_method:"How to add","Способ добавления","Спосіб додавання";
     finder:"Choose in Finder…","Выбрать в Finder…","Вибрати у Finder…";
     drop_here:"Drag a folder here","Перетащите сюда папку","Перетягніть сюди папку";

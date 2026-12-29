@@ -350,3 +350,95 @@ esac
         dirs[1].join("python3")
     );
 }
+
+#[test]
+fn gradle_uses_only_complete_distributions_in_numeric_order() {
+    let tmp = tempfile::tempdir_in("/private/tmp").unwrap();
+    for v in ["9.9", "9.10", "10.1", "11.0"] {
+        let hash = tmp.path().join(format!("gradle-{v}-all/hash"));
+        let install = hash.join(format!("gradle-{v}"));
+        fs::create_dir_all(install.join("bin")).unwrap();
+        fs::create_dir_all(install.join("lib")).unwrap();
+        fs::write(install.join(format!("lib/gradle-launcher-{v}.jar")), b"").unwrap();
+        let bin = install.join("bin/gradle");
+        if v == "11.0" {
+            std::os::unix::fs::symlink("/bin/echo", &bin).unwrap();
+        } else {
+            fs::write(&bin, b"#!/bin/sh\nexit 1").unwrap();
+            fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        if v != "10.1" {
+            fs::write(hash.join(format!("gradle-{v}-all.zip.ok")), b"").unwrap();
+        }
+    }
+    let (bin, label) = gradle::cached(tmp.path()).unwrap();
+    assert_eq!(label, "Gradle 9.10 · Wrapper");
+    let (_tmp, mut tool) = fake("exit 1");
+    tool.bin = bin;
+    let mut opts = Options {
+        project: Some(tmp.path().into()),
+        ..Default::default()
+    };
+    assert!(build(&tool, Gradle, &opts).is_err());
+    opts.value = "/another/gradle".into();
+    assert!(build(&tool, Gradle, &opts).is_err());
+    opts.value = tool.path().display().to_string();
+    assert!(build(&tool, Gradle, &opts).is_err());
+    opts.value = tool.gradle_selection().unwrap().to_owned();
+    let cmd = build(&tool, Gradle, &opts).unwrap();
+    assert_eq!(cmd.args, ["clean"]);
+    assert_eq!(cmd.cwd(), tmp.path());
+    let launcher = tmp
+        .path()
+        .join("gradle-9.10-all/hash/gradle-9.10/lib/gradle-launcher-9.10.jar");
+    for file in [launcher, tool.path().to_owned()] {
+        let plan = prepare(vec![build(&tool, Gradle, &opts).unwrap()], true).unwrap();
+        let replacement = file.with_extension("new");
+        fs::write(&replacement, b"#!/bin/sh\nexit 0").unwrap();
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::rename(replacement, file).unwrap();
+        let (report, _, _) = execute(plan.commands, &Control::default());
+        assert_eq!(report.skipped, 1);
+        tool.bin = gradle::cached(tmp.path()).unwrap().0;
+        assert!(build(&tool, Gradle, &opts).is_err());
+        opts.value = tool.gradle_selection().unwrap().to_owned();
+    }
+}
+
+#[test]
+fn stop_during_validation_prevents_command_start() {
+    let (_tmp, t) = fake("echo unexpected");
+    let cmd = build(&t, Npm, &Options::default()).unwrap();
+    let control = Control::default();
+    let (s, retry, output) = execute_checked(vec![cmd], &control, || {
+        control.stop();
+        true
+    });
+    assert!(s.stopped);
+    assert_eq!(s.processed, 0);
+    assert!(retry.is_empty() && output.is_empty());
+}
+
+#[test]
+fn copied_command_preserves_the_project_directory() {
+    let (tmp, t) = fake("exit 0");
+    let folder = tmp.path().join("Project $one");
+    fs::create_dir(&folder).unwrap();
+    let cmd = build(
+        &t,
+        Maven,
+        &Options {
+            project: Some(folder.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        cmd.display(),
+        format!(
+            "(cd -- '{}' && {} clean)",
+            folder.display(),
+            t.path().display()
+        )
+    );
+}

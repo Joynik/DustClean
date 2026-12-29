@@ -141,7 +141,10 @@ impl Workspace {
                 ui::row(false, cx)
                     .child(ui::label(Glyph::Wrench, l.tools(), cx))
                     .child(
-                        ui::icon("tool-settings", Glyph::ChevronRight, l.tool_settings())
+                        Button::new("tool-settings")
+                            .icon(Icon::new(Glyph::Settings))
+                            .label(l.configure())
+                            .accessibility_label(l.tool_settings())
                             .on_click(cx.listener(|s, _, _, cx| s.tool_settings(None, cx))),
                     ),
             );
@@ -166,9 +169,11 @@ impl Workspace {
     pub(super) fn transfer(&self, cx: &Context<Self>) -> Div {
         let l = self.text();
         h_flex()
+            .flex_shrink_0()
             .gap_2()
             .child(
                 Button::new("import")
+                    .flex_shrink_0()
                     .ghost()
                     .icon(Icon::new(Glyph::ArrowDownToLine))
                     .label(l.import())
@@ -201,6 +206,7 @@ impl Workspace {
             .when(self.store.is_some(), |d| {
                 d.child(
                     Button::new("export")
+                        .flex_shrink_0()
                         .ghost()
                         .icon(Icon::new(Glyph::ArrowUpFromLine))
                         .label(l.export())
@@ -304,7 +310,7 @@ impl Workspace {
                                             cx,
                                         )
                                     } else if s.save(c, cx) {
-                                        s.tools = Default::default();
+                                        s.tools.reset_preferences();
                                         s.revision += 1;
                                         s.rescan(cx);
                                         style::apply(s.config.appearance, w, cx)
