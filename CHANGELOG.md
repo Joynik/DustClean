@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.3.0 — 2026-12-29
+
+### Changed
+
+- Add folders from Finder or type a path in a dialog. Create and edit groups without leaving the
+  list. Drag rows in manual order to see the destination group and insertion line.
+- Choose a sort order from the folder toolbar. Move entries between groups from their menus.
+- Open tool settings with Configure. Back and Done now return to the page you came from.
+- Show tool rows immediately and check them in parallel. Use a ready tool while the rest load.
+- Keep text weight consistent across choices. Match the Trash dropdown to the Add dropdown.
+- Show full import and export labels in Settings.
+- Highlight tool rows once and place Copy and Clean side by side for each command.
+
+### Fixed
+
+- Save the value being edited when you click Done in tool settings.
+- Detect completed Gradle Wrapper installations when the global command is missing. Choose a trusted
+  project again if the Gradle script or launcher changes.
+- Keep the tool list intact when resetting settings during detection. Allow deselecting an operation
+  that is no longer supported.
+- Include the project directory in copied commands. Stop before starting a command if cancellation
+  arrives during validation.
+- Count files already moved to Trash or deleted when a temporary folder cannot be removed. Report
+  the leftover folder separately.
+
 ## 0.2.0 — 2026-12-29
 
 ### Added
