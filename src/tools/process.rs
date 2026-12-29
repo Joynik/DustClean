@@ -16,16 +16,26 @@ pub(super) struct Binary {
 }
 const PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 impl Binary {
-    pub fn find(name: &str) -> Option<Self> {
+    pub(super) fn directories() -> Vec<PathBuf> {
         #[cfg(feature = "driver")]
         if let Some(dir) = std::env::var_os("DUSTCLEAN_CONFIG_DIR") {
-            return Self::open(PathBuf::from(dir).join("bin").join(name)).ok();
+            return vec![PathBuf::from(dir).join("bin")];
         }
-        let home = std::env::home_dir()?;
+        let Some(home) = std::env::home_dir() else {
+            return vec![];
+        };
         let dirs = PATH.split(':').map(PathBuf::from).chain(
             [".cargo/bin", ".bun/bin", ".local/bin", ".pub-cache/bin"].map(|p| home.join(p)),
         );
-        dirs.filter_map(|d| Self::open(d.join(name)).ok()).next()
+        dirs.collect()
+    }
+    pub fn find(name: &str) -> Option<Self> {
+        Self::directories()
+            .into_iter()
+            .find_map(|d| Self::open(d.join(name)).ok())
+    }
+    pub(super) fn same_file(&self, other: &Self) -> bool {
+        self.identity == other.identity
     }
     pub fn open(path: PathBuf) -> Result<Self> {
         let actual = path.canonicalize()?;

@@ -10,7 +10,21 @@ fn fake(body: &str) -> (TempDir, Tool) {
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
     let bin = Binary::open(path).unwrap();
-    (tmp,Tool{bin,version:"4.0".into(),help:CATALOG.iter().map(|op|(op.id,"--dry-run --verbose --manifest-path --all --max-age --prune --filter --mirror".to_string())).collect(),engine:None,repositories:vec!["pypi".into()]})
+    let flags = "--dry-run --verbose --manifest-path --all --max-age --prune --filter --mirror";
+    (
+        tmp,
+        Tool {
+            bin,
+            version: "4.0".into(),
+            help: CATALOG
+                .iter()
+                .map(|op| (op.id, flags.to_string()))
+                .collect(),
+            engine: None,
+            interpreters: vec![],
+            repositories: vec!["pypi".into()],
+        },
+    )
 }
 fn build(t: &Tool, id: Op, o: &Options) -> Result<Command> {
     compose(t, CATALOG.iter().find(|op| op.id == id).unwrap(), o)
@@ -251,4 +265,88 @@ fn history_records_only_docker_reclamation_sizes() {
     let (s, _, output) = execute(vec![cmd, docker], &Control::default());
     assert!(output.contains("private text"));
     assert_eq!(s.reclaimed, ["42.5MB"]);
+}
+
+#[test]
+fn pip_never_falls_back_when_the_chosen_interpreter_is_missing() {
+    let (_tmp, tool) = fake("echo ok");
+    let settings = Options {
+        value: "/missing/python3.14".into(),
+        ..Default::default()
+    };
+    assert!(build(&tool, Pip, &settings).is_err());
+}
+
+#[test]
+fn pip_selects_versioned_binaries_and_skips_aliases_and_unavailable_pip() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let root = dir.path();
+    for minor in 12..=15 {
+        let file = root.join(format!("python3.{minor}"));
+        fs::write(
+            &file,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+--version) echo 'Python 3.{minor}.1' ;;
+"-m pip --version") test {minor} != 12 ;;
+"-m pip cache --help") echo purge ;;
+"-m pip cache info") echo 'preview {minor}' ;;
+"-m pip cache purge") echo 'clean {minor}' ;;
+*) exit 1 ;;
+esac
+"#
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    std::os::unix::fs::symlink("python3.15", root.join("python3")).unwrap();
+    let op = CATALOG.iter().find(|o| o.id == Pip).unwrap();
+    let tool = python::discover(op, vec![root.to_owned()]).unwrap();
+    assert_eq!(tool.interpreters.len(), 3);
+    assert_eq!(tool.path(), root.join("python3.15"));
+    let opts = Options {
+        value: root.join("python3.14").display().to_string(),
+        ..Default::default()
+    };
+    let cmd = build(&tool, Pip, &opts).unwrap();
+    assert!(cmd.display().contains("python3.14 -m pip cache purge"));
+    let plan = prepare(vec![cmd], true).unwrap();
+    assert!(plan.inspection.contains("preview 14"));
+    let (s, _, out) = execute(plan.commands, &Control::default());
+    assert_eq!(s.failed, 0);
+    assert!(out.contains("clean 14"));
+}
+
+#[test]
+fn pip_prefers_the_existing_python3_over_an_earlier_versioned_binary() {
+    let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+    let dirs = [dir.path().join("first"), dir.path().join("second")];
+    for (i, name) in ["python3.12", "python3"].iter().enumerate() {
+        fs::create_dir(&dirs[i]).unwrap();
+        let path = dirs[i].join(name);
+        fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+case "$*" in
+--version) echo 'Python 3.{}.1' ;;
+"-m pip --version") echo pip ;;
+"-m pip cache --help") echo purge ;;
+*) exit 1 ;;
+esac
+"#,
+                12 + i
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let op = CATALOG.iter().find(|op| op.id == Pip).unwrap();
+    let tool = python::discover(op, dirs.to_vec()).unwrap();
+    assert_eq!(
+        tool.interpreter("").unwrap().path(),
+        dirs[1].join("python3")
+    );
 }

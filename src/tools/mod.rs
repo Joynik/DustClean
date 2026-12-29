@@ -1,12 +1,14 @@
 mod catalog;
 mod docker;
 mod process;
+mod python;
 use crate::{cleanup::Control, history::Summary};
 use Op::*;
 use anyhow::{Context, Result, bail, ensure};
 pub use catalog::*;
 use docker::{Engine, Volume, simple};
 use process::Binary;
+pub use python::Interpreter;
 use std::{
     collections::BTreeMap,
     os::unix::fs::MetadataExt,
@@ -21,6 +23,7 @@ pub struct Tool {
     engine: Option<Engine>,
     help: BTreeMap<Op, String>,
     pub repositories: Vec<String>,
+    pub interpreters: Vec<Interpreter>,
 }
 impl Tool {
     pub fn ready(&self) -> bool {
@@ -120,6 +123,12 @@ pub fn discover() -> Detected {
         if found.contains_key(op.tool) {
             continue;
         }
+        if op.id == Pip {
+            if let Some(tool) = python::discover(op, python::directories()) {
+                found.insert(op.tool, tool);
+            }
+            continue;
+        }
         let Some(bin) = Binary::find(op.program) else {
             continue;
         };
@@ -153,6 +162,7 @@ pub fn discover() -> Detected {
                 version,
                 help: capabilities,
                 repositories,
+                interpreters: vec![],
             },
         );
     }
@@ -361,7 +371,14 @@ pub fn compose(tool: &Tool, op: &Operation, o: &Options) -> Result<Command> {
     Ok(Command {
         op: id,
         tool: op.tool,
-        bin: tool.bin.clone(),
+        bin: if id == Pip && !o.value.is_empty() {
+            tool.interpreter(&o.value)
+                .context("Missing Python interpreter")?
+                .bin
+                .clone()
+        } else {
+            tool.bin.clone()
+        },
         args,
         age,
         cwd,
