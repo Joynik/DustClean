@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.2.0 — 2026-12-29
+
+### Added
+
+- Choose which installed Python interpreter to use for pip cache previews and cleanup.
+
+### Changed
+
+- Group settings and folder rules into clearer rows. See tool commands, warnings, cleanup results
+  and history in a consistent layout.
+- See separate Trash and permanent deletion totals in preview, with a clearer sort menu and full
+  paths on hover.
+- Use the same flat blue ghost on white for the macOS app icon as in the sidebar.
+
+### Fixed
+
+- Keep the selected page highlighted on hover and show the full Russian preview label.
+- Close an open menu with Escape without closing the preview underneath.
+- Keep the deletion confirmation visible even when many drives have warnings.
+- Preserve choices for the current cleanup when you change tool parameters.
+
 ## 0.1.0 — 2026-12-29
 
 ### Added
