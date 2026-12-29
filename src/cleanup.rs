@@ -256,7 +256,7 @@ impl Plan {
                     Ok(false)
                 } else {
                     let touched = changed.contains(&row.path);
-                    remove(&mut row, &self.dir, platform, touched)
+                    remove(&mut row, &self.dir, platform, touched, &mut result)
                 };
             match outcome {
                 Ok(true) => {
@@ -329,6 +329,7 @@ fn remove(
     dir: &Path,
     platform: &impl Platform,
     child_removed: bool,
+    result: &mut Summary,
 ) -> Result<bool> {
     validate_root(&row.root, dir)?;
     let Some(expected) = &row.volume else {
@@ -439,7 +440,13 @@ fn remove(
         commit
     })();
     let cleanup = fs::unlinkat(&parent, &token, AtFlags::REMOVEDIR);
-    let removed = operation?;
-    cleanup?;
-    Ok(removed)
+    // A staging directory can acquire unrelated files. Never retry a committed
+    // operation or remove those files to make directory cleanup succeed.
+    if let Err(e) = cleanup {
+        result.error(format!(
+            "{} — Temporary directory remains: {e}",
+            base.join(&token).display()
+        ));
+    }
+    operation
 }

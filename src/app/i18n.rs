@@ -114,6 +114,8 @@ messages! {
     copy:"Copy","Копировать","Копіювати";
     project:"Choose trusted project…","Выбрать доверенный проект…","Вибрати довірений проєкт…";
     project_note:"This operation can run project code.","Операция может выполнить код проекта.","Операція може виконати код проєкту.";
+    stage_left:"Could not remove temporary folder","Не удалось убрать временную папку","Не вдалося прибрати тимчасову папку";
+    warnings:"Warnings","Предупреждения","Попередження";
     not_detected:"Not detected","Не найден","Не знайдено";
     unavailable:"Unavailable or unsupported","Недоступно или не поддерживается","Недоступно або не підтримується";
     tool_note:"Commands bypass Trash. They choose files at run time. Folder exclusions do not apply.","Команды обходят Корзину и выбирают файлы при запуске. Исключения папок не действуют.","Команди оминають Смітник і вибирають файли під час запуску. Винятки папок не діють.";
@@ -186,6 +188,7 @@ impl Text {
             return message.into();
         }
         for (key, label) in [
+            ("Temporary directory remains: ", self.stage_left()),
             ("Duplicate of ", self.duplicate()),
             ("Path overlaps ", self.duplicate()),
             ("Protected location: ", self.protected()),

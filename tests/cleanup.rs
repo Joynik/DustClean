@@ -315,3 +315,35 @@ fn preview_distinguishes_empty_files_from_an_empty_selection() {
     assert_eq!(empty.delete_count, 0);
     assert!(empty.drives.is_empty());
 }
+
+#[test]
+fn stage_cleanup_warning_does_not_retry_a_trashed_file() {
+    struct BusyStage(Fake);
+    impl Platform for BusyStage {
+        fn volume(&self, path: &Path) -> Result<Volume> {
+            self.0.volume(path)
+        }
+        fn trash(&self, path: &Path) -> Result<()> {
+            self.0.trash(path)?;
+            fs::write(path.with_file_name("late"), "preserve")?;
+            Ok(())
+        }
+    }
+    let (_tmp, root, dir) = setup();
+    fs::create_dir(&dir).unwrap();
+    let platform = BusyStage(Fake {
+        trash: Some(dir.clone()),
+        ..Default::default()
+    });
+    fs::write(root.join("sample"), "abc").unwrap();
+    let (s, retry) =
+        plan(&root, &dir, &platform.0, false).run(&platform, &Control::default(), true);
+    assert_eq!(
+        (s.trash_count, s.moved, s.failed, retry.count()),
+        (1, 3, 0, 0)
+    );
+    assert!(s.errors.iter().any(|e| e.contains(".dustclean-stage-")));
+    assert_eq!(fs::read_to_string(dir.join("sample")).unwrap(), "abc");
+    let stage = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::read_to_string(stage.join("late")).unwrap(), "preserve");
+}

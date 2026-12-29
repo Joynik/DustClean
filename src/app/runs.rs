@@ -216,6 +216,8 @@ impl Workspace {
             (l.failed(), Glyph::CircleAlert, t.danger)
         } else if r.skipped > 0 {
             (l.skipped(), Glyph::Info, t.muted_foreground)
+        } else if !r.errors.is_empty() {
+            (l.warnings(), Glyph::CircleAlert, t.muted_foreground)
         } else {
             (l.done(), Glyph::CircleCheck, t.sidebar_accent_foreground)
         };
