@@ -1,128 +1,111 @@
+use super::reorder::Item;
 use super::*;
 use dustclean::storage::Group;
-#[derive(Clone)]
-pub(super) struct Drag(pub bool, pub u64, pub String);
-impl Render for Drag {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().bg(cx.theme().popover).p_2().child(self.2.clone())
-    }
-}
 impl Workspace {
-    pub(super) fn folder_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn add_button(
+        &self,
+        id: &'static str,
+        menu: &'static str,
+        cx: &Context<Self>,
+    ) -> Div {
         let l = self.text();
         let weak = cx.weak_entity();
-        let current = self.sort;
-        Button::new("organize")
-            .ghost()
-            .icon(Icon::new(Glyph::Ellipsis))
-            .tooltip(l.sort_order())
-            .accessibility_label(l.sort_order())
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
-                let new = weak.clone();
-                let path = weak.clone();
-                let mut menu = m
-                    .item(
-                        PopupMenuItem::new(l.manual())
-                            .icon(Icon::new(Glyph::FolderOpen))
-                            .on_click(move |_, w, cx| {
-                                path.update(cx, |s, cx| s.manual(w, cx)).ok();
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(l.new_group())
-                            .icon(Icon::new(Glyph::FolderPlus))
-                            .on_click(move |_, w, cx| {
-                                new.update(cx, |s, cx| s.edit_group(None, w, cx)).ok();
-                            }),
-                    )
-                    .separator();
-                for (sort, title) in [(0, l.order()), (1, l.by_name()), (2, l.sort())] {
-                    let view = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(title).checked(current == sort).on_click(
-                        move |_, _, cx| {
-                            view.update(cx, |s, cx| {
-                                s.sort = sort;
-                                cx.notify()
-                            })
-                            .ok();
-                        },
-                    ))
-                }
-                menu
-            })
+        h_flex()
+            .flex_shrink_0()
+            .gap(px(2.))
+            .child(
+                Button::new(id)
+                    .primary()
+                    .icon(Icon::new(Glyph::Plus))
+                    .label(l.add())
+                    .on_click(cx.listener(|s, _, _, cx| s.pick(cx))),
+            )
+            .child(
+                ui::icon(menu, Glyph::ChevronDown, l.add_method())
+                    .primary()
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
+                        let finder = weak.clone();
+                        let path = weak.clone();
+                        m.item(
+                            PopupMenuItem::new(l.finder())
+                                .icon(Icon::new(Glyph::FolderOpen))
+                                .on_click(move |_, _, cx| {
+                                    finder.update(cx, |s, cx| s.pick(cx)).ok();
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(l.manual())
+                                .icon(Icon::new(Glyph::TextCursorInput))
+                                .on_click(move |_, w, cx| {
+                                    path.update(cx, |s, cx| {
+                                        s.folder_dialog(folder_dialog::Edit::Path, w, cx)
+                                    })
+                                    .ok();
+                                }),
+                        )
+                    }),
+            )
     }
-    fn edit_group(&mut self, g: Option<&Group>, w: &mut Window, cx: &mut Context<Self>) {
-        let value = g.map(|g| g.name.clone()).unwrap_or_default();
-        self.editor = Some(forms::Editor::Group(
-            g.map(|g| g.id),
-            cx.new(|cx| InputState::new(w, cx).default_value(value)),
-        ));
-        cx.notify()
+
+    pub(super) fn folder_menu(&self, cx: &Context<Self>) -> Div {
+        let l = self.text();
+        let sorts = [
+            (0, Glyph::ArrowUpDown, l.order()),
+            (1, Glyph::ArrowDownAZ, l.by_name()),
+            (2, Glyph::ArrowDownWideNarrow, l.sort()),
+        ];
+        h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .child(ui::segments(cx).children(sorts.map(|(n, icon, label)| {
+                ui::choice(label, self.sort == n, cx)
+                    .icon(Icon::new(icon))
+                    .small()
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.sort = n;
+                        cx.notify()
+                    }))
+            })))
+            .child(
+                ui::icon("rescan", Glyph::RefreshCw, l.rescan())
+                    .disabled(self.scanning || self.config.entries.is_empty())
+                    .on_click(cx.listener(|s, _, _, cx| s.rescan(cx))),
+            )
+            .child(div().h(px(22.)).w(px(1.)).bg(cx.theme().border))
+            .child(
+                Button::new("new-group")
+                    .icon(Icon::new(Glyph::FolderPlus))
+                    .label(l.new_group())
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        s.folder_dialog(folder_dialog::Edit::Group(None), w, cx)
+                    })),
+            )
+            .child(self.add_button("add", "add-options", cx))
     }
-    pub(super) fn reorder(&mut self, source: &Drag, group: bool, id: u64, cx: &mut Context<Self>) {
-        if source.0 == group && source.1 == id {
-            return;
-        }
-        let mut c = self.config.clone();
-        if source.0 {
-            if !group {
-                return;
-            }
-            let Some(index) = c.groups.iter().position(|g| g.id == source.1) else {
-                return;
-            };
-            let Some(target) = c.groups.iter().position(|g| g.id == id) else {
-                return;
-            };
-            let g = c.groups.remove(index);
-            c.groups.insert(target, g)
-        } else {
-            let Some(index) = c.entries.iter().position(|g| g.id == source.1) else {
-                return;
-            };
-            let mut e = c.entries.remove(index);
-            if group {
-                e.group = Some(id);
-                c.entries.push(e)
-            } else {
-                let Some(target) = c.entries.iter().position(|g| g.id == id) else {
-                    return;
-                };
-                e.group = c.entries[target].group;
-                c.entries
-                    .insert(if index <= target { target + 1 } else { target }, e);
-            }
-        }
-        self.sort = 0;
-        self.save(c, cx);
-    }
-    fn group_row(&self, g: &Group, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn group_row(&self, g: &Group, totals: Totals, cx: &Context<Self>) -> impl IntoElement + use<> {
         let id = g.id;
         let l = self.text();
-        let edit = g.clone();
-        let mut total = 0;
-        let mut count = 0;
-        let mut selected = 0;
-        for e in self.config.entries.iter().filter(|e| e.group == Some(id)) {
-            if let Some(Ok(i)) = self.status.get(&e.id) {
-                total += i.total;
-                count += 1;
-                selected += usize::from(e.selected)
-            }
-        }
+
+        let t = cx.theme();
+        let active = self.group_target(id);
+        let members = totals.members;
+        let count = totals.available;
+        let selected = totals.checked;
+        let eligible = totals.selected + totals.unchecked;
+        let total = eligible + totals.kept;
         h_flex()
             .id(("group", id))
             .w_full()
-            .h(px(66.))
-            .bg(cx.theme().muted)
-            .gap_2()
+            .h(px(reorder::HEIGHT))
+            .bg(if active { t.sidebar_accent } else { t.muted })
+            .border_y_1()
+            .border_color(t.border)
             .px_6()
-            .on_drag(Drag(true, id, g.name.clone()), |v, _, _, cx| {
-                cx.new(|_| v.clone())
-            })
-            .on_drop(cx.listener(move |s, v: &Drag, _, cx| s.reorder(v, true, id, cx)))
             .child(
                 Checkbox::new(("check-group", id))
+                    .accessibility_label(format!("{} · {}", l.group(), g.name))
                     .disabled(count == 0)
                     .checked(count > 0 && selected == count)
                     .indeterminate(selected > 0 && selected < count)
@@ -138,6 +121,8 @@ impl Workspace {
             )
             .child(
                 Button::new(("fold", id))
+                    .small()
+                    .ml_2()
                     .ghost()
                     .icon(Icon::new(if g.collapsed {
                         Glyph::ChevronRight
@@ -156,21 +141,63 @@ impl Workspace {
                     })),
             )
             .child(
-                div()
-                    .id(("group-name", id))
-                    .tooltip(ui::hint(g.name.clone()))
-                    .flex_1()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(g.name.clone()),
+                Icon::new(Glyph::FolderOpen)
+                    .with_size(px(18.))
+                    .text_color(t.sidebar_accent_foreground),
             )
-            .child(bytes(total))
             .child(
-                ui::icon(("rename", id), Glyph::Pencil, l.edit())
-                    .on_click(cx.listener(move |s, _, w, cx| s.edit_group(Some(&edit), w, cx))),
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .pl_2()
+                    .pr_2()
+                    .child(
+                        div()
+                            .id(("group-name", id))
+                            .tooltip(ui::hint(g.name.clone()))
+                            .min_w_0()
+                            .truncate()
+                            .when(active, |d| d.text_color(t.sidebar_accent_foreground))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(g.name.clone()),
+                    )
+                    .child(ui::note(members.to_string(), cx)),
+            )
+            .when(members == 0 && !g.collapsed, |d| {
+                d.child(
+                    ui::note(
+                        if self.sort == 0 {
+                            l.drop_here()
+                        } else {
+                            l.drag_hint()
+                        },
+                        cx,
+                    )
+                    .max_w(px(235.))
+                    .text_right(),
+                )
+            })
+            .when(members > 0 || g.collapsed, |d| {
+                d.child(
+                    table::cell(84., bytes(total))
+                        .text_size(px(13.))
+                        .text_color(t.muted_foreground),
+                )
+                .child(table::cell(84., bytes(total - eligible)).text_sm())
+                .child(table::cell(100., bytes(eligible)).font_weight(FontWeight::SEMIBOLD))
+            })
+            .child(
+                h_flex().w(px(46.)).justify_end().child(
+                    ui::icon(("rename", id), Glyph::Pencil, l.edit())
+                        .small()
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.folder_dialog(folder_dialog::Edit::Group(Some(id)), w, cx)
+                        })),
+                ),
             )
     }
-    pub(super) fn entry_list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn folder_order(&self) -> reorder::Order {
         let mut order = vec![];
         let mut entries = HashMap::new();
         for (i, e) in self.config.entries.iter().enumerate() {
@@ -178,7 +205,7 @@ impl Workspace {
         }
         for g in std::iter::once(None).chain(self.config.groups.iter().enumerate().map(Some)) {
             if let Some((i, g)) = g {
-                order.push((true, i));
+                order.push((Item::Group(g.id), i));
                 if g.collapsed {
                     continue;
                 }
@@ -196,25 +223,70 @@ impl Workspace {
                 }),
                 _ => (),
             }
-            order.extend(rows.into_iter().map(|i| (false, i)));
+            order.extend(rows.into_iter().map(|i| {
+                let e = &self.config.entries[i];
+                (Item::Entry(e.id, e.group), i)
+            }));
         }
+        std::rc::Rc::new(order)
+    }
+
+    pub(super) fn entry_list(
+        &self,
+        compact: bool,
+        groups: HashMap<u64, Totals>,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let order = self
+            .drag
+            .as_ref()
+            .map(|d| d.order.clone())
+            .unwrap_or_else(|| self.folder_order());
         uniform_list(
             "entries",
             order.len(),
             cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
                 range
                     .filter_map(|i| {
-                        let (group, index) = *order.get(i)?;
-                        Some(if group {
-                            s.group_row(s.config.groups.get(index)?, cx)
-                                .into_any_element()
-                        } else {
-                            s.row(s.config.entries.get(index)?, cx).into_any_element()
-                        })
+                        let (item, index) = *order.get(i)?;
+                        let content = match item {
+                            Item::Group(_) => {
+                                let group = s.config.groups.get(index)?;
+                                (
+                                    s.group_row(
+                                        group,
+                                        groups.get(&group.id).copied().unwrap_or_default(),
+                                        cx,
+                                    )
+                                    .into_any_element(),
+                                    group.name.clone(),
+                                    Glyph::FolderOpen,
+                                )
+                            }
+                            Item::Entry(_, group) => {
+                                let last = order
+                                    .get(i + 1)
+                                    .is_none_or(|(next, _)| next.group() != group);
+                                let entry = s.config.entries.get(index)?;
+                                (
+                                    s.row(entry, last, compact, cx).into_any_element(),
+                                    entry.name.clone(),
+                                    if entry.directory {
+                                        Glyph::Folder
+                                    } else {
+                                        Glyph::File
+                                    },
+                                )
+                            }
+                        };
+                        Some(s.drag_row(order.clone(), i, content, cx))
                     })
                     .collect()
             }),
         )
+        .on_drag_move(cx.listener(move |s, _: &DragMoveEvent<Item>, w, cx| s.track_drag(w, cx)))
+        .on_drop(cx.listener(|s, item: &Item, _, cx| s.drop_row(item, cx)))
+        .track_scroll(&self.list)
         .flex_1()
         .min_h_0()
     }

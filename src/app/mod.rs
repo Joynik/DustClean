@@ -1,7 +1,9 @@
 actions!(dustclean, [CloseWindow, QuitApplication, Dismiss]);
+mod folder_dialog;
 mod forms;
 mod groups;
 mod preferences;
+mod reorder;
 mod runs;
 use dustclean::{
     cleanup::{Control, Plan, Selection},
@@ -22,6 +24,7 @@ use dustclean::{
     folders::{Entry, Inventory, inspect, scan},
     storage::{Appearance, Config, Language, Store},
 };
+use gpui_kit::component::WindowExt;
 use gpui_kit::{
     assets::IconName as Glyph,
     component::{
@@ -54,13 +57,30 @@ enum Page {
     Settings,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Totals {
+    members: usize,
     checked: usize,
     available: usize,
     selected: u64,
     unchecked: u64,
     kept: u64,
+}
+
+impl Totals {
+    fn include(&mut self, e: &Entry, info: Option<&Inventory>) {
+        self.members += 1;
+        if let Some(i) = info {
+            self.available += 1;
+            self.kept += i.total - i.eligible;
+            if e.selected {
+                self.checked += 1;
+                self.selected += i.eligible;
+            } else {
+                self.unchecked += i.eligible;
+            }
+        }
+    }
 }
 
 pub struct Workspace {
@@ -78,6 +98,9 @@ pub struct Workspace {
     revision: u64,
     run: runs::Run,
     sort: u8,
+    preferences_scroll: ScrollHandle,
+    list: UniformListScrollHandle,
+    drag: Option<reorder::Drag>,
     pending: Option<Config>,
     backup: bool,
     stale: HashSet<u64>,
@@ -101,6 +124,9 @@ impl Workspace {
             revision: 0,
             run: Default::default(),
             sort: 0,
+            preferences_scroll: ScrollHandle::new(),
+            list: UniformListScrollHandle::new(),
+            drag: None,
             pending: None,
             backup: false,
             stale: HashSet::new(),
@@ -291,21 +317,17 @@ impl Workspace {
         .detach();
     }
 
-    fn totals(&self) -> Totals {
-        let mut t = Totals::default();
+    fn totals(&self) -> (Totals, HashMap<u64, Totals>) {
+        let mut overall = Totals::default();
+        let mut groups = HashMap::<u64, Totals>::new();
         for e in &self.config.entries {
-            if let Some(Ok(i)) = self.status.get(&e.id) {
-                t.available += 1;
-                t.kept += i.total - i.eligible;
-                if e.selected {
-                    t.checked += 1;
-                    t.selected += i.eligible;
-                } else {
-                    t.unchecked += i.eligible;
-                }
+            let info = self.status.get(&e.id).and_then(|r| r.as_ref().ok());
+            overall.include(e, info);
+            if let Some(id) = e.group {
+                groups.entry(id).or_default().include(e, info)
             }
         }
-        t
+        (overall, groups)
     }
 
     fn select(&mut self, id: Option<u64>, checked: bool, cx: &mut Context<Self>) {
@@ -479,14 +501,6 @@ impl Workspace {
                     }
                 }
                 Some(forms::Editor::Global(_)) => l.global(),
-                Some(forms::Editor::Manual(_)) => l.manual(),
-                Some(forms::Editor::Group(id, _)) => {
-                    if id.is_some() {
-                        l.group()
-                    } else {
-                        l.new_group()
-                    }
-                }
                 None => title,
             }
         };
@@ -519,23 +533,7 @@ impl Workspace {
                     && self.pending.is_none()
                     && self.store.is_some()
                     && !self.run.busy(),
-                |d| {
-                    d.child(self.folder_menu(cx))
-                        .child(
-                            Button::new("rescan")
-                                .ghost()
-                                .icon(Icon::new(Glyph::RefreshCw))
-                                .label(l.rescan())
-                                .disabled(self.scanning || self.config.entries.is_empty())
-                                .on_click(cx.listener(|s, _, _, cx| s.rescan(cx))),
-                        )
-                        .child(
-                            Button::new("add")
-                                .icon(Icon::new(Glyph::Plus))
-                                .label(l.add())
-                                .on_click(cx.listener(|s, _, _, cx| s.pick(cx))),
-                        )
-                },
+                |d| d.child(self.folder_menu(cx)),
             )
     }
 }
@@ -543,6 +541,9 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.text();
+        if !cx.has_active_drag() {
+            self.drag = None;
+        }
         if window.focused(cx).is_none() {
             window.focus(&self.focus, cx);
         }
@@ -619,7 +620,10 @@ impl Render for Workspace {
         } else if self.page == Page::Settings {
             main = main.child(self.settings(cx))
         } else {
-            main = main.child(self.table(cx))
+            main = main.child(self.table(
+                window.viewport_size().width < px(670. + self.config.sidebar as f32),
+                cx,
+            ))
         }
         h_flex()
             .size_full()
@@ -647,8 +651,12 @@ impl Render for Workspace {
                 }
                 cx.notify()
             }))
-            .on_drop(cx.listener(|s, paths: &ExternalPaths, _, cx| {
-                if !s.run.busy() && s.editor.is_none() && s.page == Page::Folders {
+            .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| {
+                if !w.has_active_dialog(cx)
+                    && !s.run.busy()
+                    && s.editor.is_none()
+                    && s.page == Page::Folders
+                {
                     s.add(paths.paths().to_vec(), cx)
                 }
             }))

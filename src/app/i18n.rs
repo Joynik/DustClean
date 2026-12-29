@@ -18,7 +18,7 @@ messages! {
     reclaimed:"Docker reclaimed","Docker освободил","Docker звільнив";
     history:"History","История","Історія";
     settings:"Settings","Настройки","Налаштування";
-    add:"Add…","Добавить…","Додати…";
+    add:"Add","Добавить","Додати";
     rescan:"Rescan","Пересчитать","Перерахувати";
     selected:"selected","выбрано","вибрано";
     total:"total","всего","усього";
@@ -89,7 +89,7 @@ messages! {
     permission:"Open privacy settings…","Открыть настройки конфиденциальности…","Відкрити параметри приватності…";
     pending:"Rescan to update sizes","Пересчитайте размеры","Перерахуйте розміри";
     group:"Group","Группа","Група";
-    new_group:"New group…","Создать группу…","Створити групу…";
+    new_group:"New group","Создать группу","Створити групу";
     ungroup:"No group","Без группы","Без групи";
     order:"Manual order","Ручной порядок","Власний порядок";
     pick_keep:"Choose exceptions…","Выбрать исключения…","Вибрати винятки…";
@@ -120,6 +120,7 @@ messages! {
     unavailable:"Unavailable or unsupported","Недоступно или не поддерживается","Недоступно або не підтримується";
     tool_note:"Commands bypass Trash. They choose files at run time. Folder exclusions do not apply.","Команды обходят Корзину и выбирают файлы при запуске. Исключения папок не действуют.","Команди оминають Смітник і вибирають файли під час запуску. Винятки папок не діють.";
     estimate:"Estimates may be incomplete. Other sizes are unknown.","Оценки могут быть неполными. Остальные размеры неизвестны.","Оцінки можуть бути неповними. Інші розміри невідомі.";
+    select_entries:"Select all folders and files","Выбрать все папки и файлы","Вибрати всі папки та файли";
     select_all:"Select all volumes","Выбрать все тома","Вибрати всі томи";
     no_volumes:"No eligible local volumes","Нет подходящих локальных томов","Немає придатних локальних томів";
     local_only:"Local engine unavailable or context not trusted","Локальный движок недоступен или контекст не проверен","Локальний рушій недоступний або контекст не перевірено";
@@ -167,7 +168,7 @@ messages! {
     tool_settings:"Tool settings","Настройки инструментов","Налаштування інструментів";
     folder_settings:"Folder settings","Настройки папки","Налаштування папки";
     file_settings:"File settings","Настройки файла","Налаштування файлу";
-    location:"Path","Путь","Шлях";
+    location:"Folder or file path","Путь к папке или файлу","Шлях до папки або файлу";
     sort_by:"Sort by","Сортировка","Сортування";
     record_hint:"The last ten cleanups appear here.","Здесь появятся последние десять очисток.","Тут з’являться останні десять очищень.";
     tool_hint:"Choose which tools appear and which operations are selected by default.","Выберите видимые инструменты и операции по умолчанию.","Виберіть видимі інструменти та типові операції.";
@@ -180,7 +181,18 @@ messages! {
     recovery:"Restore settings","Восстановление настроек","Відновлення налаштувань";
     close_hint:"Stop after the current operation and close DustClean? Completed actions cannot be undone.","Остановить очистку после текущей операции и закрыть DustClean? Уже выполненные действия отменить нельзя.","Зупинити очищення після поточної операції й закрити DustClean? Виконані дії скасувати неможливо.";
     seconds:"s","с","с";
-    sort_order:"Order and groups","Порядок и группы","Порядок і групи";
+    add_method:"How to add","Способ добавления","Спосіб додавання";
+    finder:"Choose in Finder…","Выбрать в Finder…","Вибрати у Finder…";
+    drop_here:"Drag a folder here","Перетащите сюда папку","Перетягніть сюди папку";
+    drag_hint:"Select manual order to drag folders","Для переноса выберите ручной порядок","Для переміщення виберіть власний порядок";
+    into_group:"Move to","В группу","До групи";
+    place_before:"Before","Перед","Перед";
+    place_after:"After","После","Після";
+    edit_group:"Edit group","Изменить группу","Змінити групу";
+    create:"Create","Создать","Створити";
+    group_name:"Group name","Название группы","Назва групи";
+    invalid_group:"Enter a unique group name.","Укажите уникальное название группы.","Вкажіть унікальну назву групи.";
+    home_hint:"Use ~ for your home folder.","Можно использовать ~ для домашней папки.","Для домашньої папки можна використати ~.";
 }
 impl Text {
     pub fn describe(self, message: &str) -> String {

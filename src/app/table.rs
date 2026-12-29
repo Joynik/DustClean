@@ -1,6 +1,6 @@
 use super::*;
 
-fn cell(width: f32, label: impl Into<SharedString>) -> Div {
+pub(super) fn cell(width: f32, label: impl Into<SharedString>) -> Div {
     div()
         .w(px(width))
         .flex_shrink_0()
@@ -136,7 +136,8 @@ impl Workspace {
         let path = e.path.clone();
         let missing = !matches!(self.status.get(&id), Some(Ok(_)));
         let weak = cx.weak_entity();
-        move |m, _, _| {
+        let current = e.group;
+        move |m, w, cx| {
             let path = path.clone();
             let clean = weak.clone();
             let preview = weak.clone();
@@ -171,6 +172,44 @@ impl Workspace {
                     .disabled(missing)
                     .on_click(move |_, _, cx| cx.reveal_path(&path)),
             )
+            .when_some(weak.upgrade(), |m, owner| {
+                let groups = &owner.read(cx).config.groups;
+                if groups.is_empty() {
+                    return m;
+                }
+                let choices = std::iter::once((None, l.ungroup().to_string()))
+                    .chain(groups.iter().map(|g| (Some(g.id), g.name.clone())))
+                    .collect::<Vec<_>>();
+                let target = weak.clone();
+                m.submenu_with_icon(
+                    Some(Icon::new(Glyph::Folder)),
+                    l.group(),
+                    w,
+                    cx,
+                    move |mut sub, _, _| {
+                        for (group, name) in &choices {
+                            let view = target.clone();
+                            let group = *group;
+                            sub = sub.item(
+                                PopupMenuItem::new(name.clone())
+                                    .checked(group == current)
+                                    .disabled(group == current)
+                                    .on_click(move |_, _, cx| {
+                                        view.update(cx, |s, cx| {
+                                            s.move_item(
+                                                reorder::Item::Entry(id, current),
+                                                reorder::Target::end(group),
+                                                cx,
+                                            )
+                                        })
+                                        .ok();
+                                    }),
+                            )
+                        }
+                        sub
+                    },
+                )
+            })
             .separator()
             .item(
                 PopupMenuItem::new(l.remove())
@@ -190,7 +229,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn row(&self, e: &Entry, cx: &Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn row(
+        &self,
+        e: &Entry,
+        last: bool,
+        compact: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
         let l = self.text();
         let t = cx.theme();
         let id = e.id;
@@ -213,12 +258,8 @@ impl Workspace {
         let size = |n: Option<u64>| n.map(bytes).unwrap_or_else(|| "—".into());
         h_flex()
             .id(("row", id))
-            .on_drag(groups::Drag(false, id, e.name.clone()), |v, _, _, cx| {
-                cx.new(|_| v.clone())
-            })
-            .on_drop(cx.listener(move |s, v: &groups::Drag, _, cx| s.reorder(v, false, id, cx)))
             .w_full()
-            .h(px(66.))
+            .h(px(reorder::HEIGHT))
             .flex_shrink_0()
             .px_6()
             .hover(|d| d.bg(t.list_hover))
@@ -232,6 +273,7 @@ impl Workspace {
                     .child(
                         div().w(px(32.)).child(
                             Checkbox::new(("select", id))
+                                .accessibility_label(format!("{} · {}", l.item(), e.name))
                                 .checked(valid && e.selected)
                                 .disabled(!valid)
                                 .on_change(
@@ -239,11 +281,44 @@ impl Workspace {
                                 ),
                         ),
                     )
+                    .when(e.group.is_some(), |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                .w(px(24.))
+                                .flex_shrink_0()
+                                .h_full()
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .left(px(6.))
+                                        .top_0()
+                                        .h(relative(0.5))
+                                        .w(px(13.))
+                                        .rounded_bl_md()
+                                        .border_l_1()
+                                        .border_b_1()
+                                        .border_color(t.sidebar_accent_foreground.opacity(0.38)),
+                                )
+                                .when(!last, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left(px(6.))
+                                            .top_0()
+                                            .h_full()
+                                            .w(px(1.))
+                                            .bg(t.sidebar_accent_foreground.opacity(0.38)),
+                                    )
+                                }),
+                        )
+                    })
                     .child(
                         h_flex()
                             .flex_1()
                             .min_w_0()
                             .gap_3()
+                            .when(compact, |d| d.gap_1p5())
                             .when(!valid, |d| d.opacity(0.55))
                             .child(
                                 h_flex()
@@ -274,26 +349,41 @@ impl Workspace {
                                             .child(e.name.clone()),
                                     )
                                     .child(
-                                        div()
-                                            .truncate()
-                                            .text_size(px(12.))
-                                            .text_color(t.muted_foreground)
-                                            .child(label),
+                                        h_flex()
+                                            .gap_1()
+                                            .when(compact && rules > 0, |d| {
+                                                d.child(
+                                                    ui::note(format!("*{rules}"), cx)
+                                                        .text_size(px(12.))
+                                                        .flex_shrink_0(),
+                                                )
+                                            })
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .text_size(px(12.))
+                                                    .text_color(t.muted_foreground)
+                                                    .child(label),
+                                            ),
                                     ),
                             ),
                     )
-                    .child(
-                        h_flex()
-                            .w(px(54.))
-                            .gap_1()
-                            .text_color(t.muted_foreground)
-                            .text_size(px(13.))
-                            .when(rules > 0, |d| {
-                                d.child(Icon::new(Glyph::Asterisk).small())
-                                    .child(rules.to_string())
-                            })
-                            .when(rules == 0, |d| d.child("—")),
-                    )
+                    .when(!compact, |d| {
+                        d.child(
+                            h_flex()
+                                .w(px(54.))
+                                .gap_1()
+                                .text_color(t.muted_foreground)
+                                .text_size(px(13.))
+                                .when(rules > 0, |d| {
+                                    d.child(Icon::new(Glyph::Asterisk).small())
+                                        .child(rules.to_string())
+                                })
+                                .when(rules == 0, |d| d.child("—")),
+                        )
+                    })
                     .child(
                         cell(84., size(i.map(|i| i.total)))
                             .text_color(t.muted_foreground)
@@ -328,10 +418,10 @@ impl Workspace {
             .into_iter()
             .collect()
     }
-    pub(super) fn table(&self, cx: &Context<Self>) -> Div {
+    pub(super) fn table(&self, compact: bool, cx: &Context<Self>) -> Div {
         let l = self.text();
         let t = cx.theme();
-        let n = self.totals();
+        let (n, groups) = self.totals();
         let empty = self.config.entries.is_empty() && self.config.groups.is_empty();
         let mut page = v_flex().flex_1().min_h_0();
         if empty {
@@ -354,24 +444,7 @@ impl Workspace {
                             .text_size(px(13.))
                             .child(l.hint()),
                     )
-                    .child(
-                        h_flex()
-                            .mt_2()
-                            .gap_2()
-                            .child(
-                                Button::new("pick")
-                                    .primary()
-                                    .icon(Icon::new(Glyph::Plus))
-                                    .label(l.add())
-                                    .on_click(cx.listener(|s, _, _, cx| s.pick(cx))),
-                            )
-                            .child(
-                                Button::new("path")
-                                    .ghost()
-                                    .label(l.manual())
-                                    .on_click(cx.listener(|s, _, w, cx| s.manual(w, cx))),
-                            ),
-                    ),
+                    .child(self.add_button("pick", "pick-options", cx).mt_2()),
             );
         }
         page = page
@@ -390,20 +463,37 @@ impl Workspace {
                     .child(
                         div().w(px(32.)).child(
                             Checkbox::new("all")
+                                .accessibility_label(l.select_entries())
                                 .disabled(n.available == 0)
                                 .checked(n.checked > 0 && n.checked == n.available)
                                 .indeterminate(n.checked > 0 && n.checked < n.available)
                                 .on_change(cx.listener(|s, v, _, cx| s.select(None, *v, cx))),
                         ),
                     )
-                    .child(div().flex_1().child(l.item()))
-                    .child(div().w(px(54.)).child(l.rules()))
+                    .when(self.dragging_entry(), |d| {
+                        d.drag_over::<reorder::Item>(|d, _, _, cx| {
+                            d.bg(cx.theme().sidebar_accent)
+                                .border_b_2()
+                                .border_color(cx.theme().primary)
+                        })
+                        .on_drop(cx.listener(
+                            |s, item: &reorder::Item, _, cx| {
+                                s.move_item(*item, reorder::Target::end(None), cx)
+                            },
+                        ))
+                    })
+                    .child(div().flex_1().child(if self.dragging_entry() {
+                        l.ungroup()
+                    } else {
+                        l.item()
+                    }))
+                    .when(!compact, |d| d.child(div().w(px(54.)).child(l.rules())))
                     .child(cell(84., l.size()))
                     .child(cell(84., l.kept()))
                     .child(cell(100., l.ready()))
                     .child(div().w(px(46.))),
             )
-            .child(self.entry_list(cx));
+            .child(self.entry_list(compact, groups, cx));
         let drives = self.selected_drives();
         if !drives.is_empty() {
             page = page.child(

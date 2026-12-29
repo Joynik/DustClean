@@ -39,7 +39,7 @@ impl Workspace {
         let current = self.config.permanent;
         h_flex()
             .flex_shrink_0()
-            .gap_1()
+            .gap(px(2.))
             .child(
                 Button::new("clean")
                     .label(if self.config.permanent {
@@ -56,7 +56,7 @@ impl Workspace {
             )
             .child(
                 ui::icon("destination", Glyph::ChevronDown, l.destination())
-                    .bg(cx.theme().muted)
+                    .primary()
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |mut m, _, _| {
                         for (permanent, label) in [(false, l.trash()), (true, l.delete())] {
                             let view = weak.clone();

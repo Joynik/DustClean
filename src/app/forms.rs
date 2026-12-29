@@ -2,8 +2,6 @@ use super::*;
 use gpui_kit::component::input::{Textarea, TextareaState};
 
 pub(super) enum Editor {
-    Group(Option<u64>, Entity<InputState>),
-    Manual(Entity<InputState>),
     Global(Entity<TextareaState>),
     Local {
         entry: Box<Entry>,
@@ -51,51 +49,9 @@ impl Workspace {
         cx.notify();
     }
 
-    pub(super) fn manual(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let field = cx.new(|cx| InputState::new(w, cx).placeholder("~/Library/Caches/Example"));
-        self.editor = Some(Editor::Manual(field));
-        cx.notify()
-    }
-
     fn commit_form(&mut self, preview: bool, cx: &mut Context<Self>) {
         let mut c = self.config.clone();
         match &self.editor {
-            Some(Editor::Group(id, field)) => {
-                let name = field.read(cx).value().trim().to_owned();
-                if let Some(group) = c.groups.iter_mut().find(|g| Some(g.id) == *id) {
-                    group.name = name
-                } else {
-                    let id = c
-                        .groups
-                        .iter()
-                        .map(|g| g.id)
-                        .max()
-                        .unwrap_or(0)
-                        .saturating_add(1);
-                    c.groups.push(dustclean::storage::Group {
-                        id,
-                        name,
-                        collapsed: false,
-                    })
-                }
-                if self.save(c, cx) {
-                    self.editor = None
-                }
-                return;
-            }
-            Some(Editor::Manual(field)) => {
-                let raw = field.read(cx).value();
-                let p = PathBuf::from(raw.trim());
-                let path = if let Ok(rest) = p.strip_prefix("~")
-                    && let Some(home) = std::env::home_dir()
-                {
-                    home.join(rest)
-                } else {
-                    p
-                };
-                self.add(vec![path], cx);
-                return;
-            }
             Some(Editor::Global(area)) => c.exclusions = lines(area, cx),
             Some(Editor::Local {
                 entry,
@@ -152,36 +108,6 @@ impl Workspace {
             .p_5()
             .gap_5();
         body = match editor {
-            Editor::Group(id, field) => body.child(
-                ui::panel(cx).child(
-                    ui::row(true, cx)
-                        .child(ui::label(Glyph::Folder, l.name(), cx))
-                        .child(div().flex_1().min_w_0().child(Input::new(field)))
-                        .when_some(*id, |d, id| {
-                            d.child(ui::icon("remove-group", Glyph::Trash, l.remove()).on_click(
-                                cx.listener(move |s, _, _, cx| {
-                                    let mut c = s.config.clone();
-                                    c.groups.retain(|g| g.id != id);
-                                    for e in &mut c.entries {
-                                        if e.group == Some(id) {
-                                            e.group = None
-                                        }
-                                    }
-                                    if s.save(c, cx) {
-                                        s.editor = None
-                                    }
-                                }),
-                            ))
-                        }),
-                ),
-            ),
-            Editor::Manual(input) => body.child(
-                ui::panel(cx)
-                    .py_4()
-                    .gap_2()
-                    .child(ui::heading(l.location()))
-                    .child(Input::new(input).prefix(Icon::new(Glyph::FolderOpen).small())),
-            ),
             Editor::Global(area) => body.child(
                 ui::panel(cx)
                     .py_4()
@@ -454,6 +380,7 @@ impl Workspace {
             );
         v_flex()
             .id("preferences")
+            .track_scroll(&self.preferences_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()

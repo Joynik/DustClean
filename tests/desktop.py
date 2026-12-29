@@ -108,6 +108,65 @@ esac
     print("Python session selection passed")
 
 
+def check_folders(binary, root):
+    import tomllib
+
+    profile = root / "profile"
+    profile.mkdir()
+    config = profile / "config.toml"
+    for name in ("One", "Two", "Three"):
+        (root / name).mkdir()
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1016x700",
+               DUSTCLEAN_CONFIG_DIR=str(profile), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+
+        def items():
+            return [(e["name"], e.get("group")) for e in tomllib.loads(
+                config.read_text())["entries"]]
+
+        try:
+            until(lambda: send("find id:add-options")["elements"])
+            for name in ("One", "Two", "Three"):
+                send("click id:add-options")
+                send('click "label:Enter path…"')
+                send("wait 300")
+                send(f"type ~/{name}")
+                send("key enter")
+                until(lambda: config.exists() and name in config.read_text())
+                send("wait 350")
+            click("New group")
+            send("wait 300")
+            send("type Project")
+            click("Create")
+            until(lambda: "Project" in config.read_text())
+            send("wait 350")
+            click("Sort by name")
+            click("Sort by size")
+            click("Manual order")
+            assert items() == [("One", None), ("Two", None), ("Three", None)]
+            # Drop on the group, then immediately before and after a member.
+            send("drag 380 332 380 464 duration=300")
+            assert items() == [("One", None), ("Three", None), ("Two", 1)]
+            send("drag 380 266 380 445 duration=300")
+            assert items() == [("Three", None), ("One", 1), ("Two", 1)]
+            send("drag 380 266 380 420 duration=300")
+            assert items() == [("One", 1), ("Three", 1), ("Two", 1)]
+            send("drag 380 398 380 215 duration=300")
+            assert items() == [("One", 1), ("Two", 1), ("Three", None)]
+            click("New group")
+            send("wait 300")
+            send("type Project")
+            click("Create")
+            send("wait 300")
+            click("Cancel")
+            assert len(tomllib.loads(config.read_text())["groups"]) == 1
+        finally:
+            send("quit")
+    print("Folder dialogs and insertion passed")
+
+
 def exercise(binary, root):
     profile = root / "profile"
     mock = profile / "bin"
@@ -207,6 +266,9 @@ esac
 
 
 if __name__ == "__main__":
+    for check in (check_folders,):
+        with TemporaryDirectory(dir="/private/tmp") as path:
+            check(Path(sys.argv[1]).resolve(strict=True), Path(path))
     with TemporaryDirectory(dir="/private/tmp") as path:
         check_escape(Path(sys.argv[1]).resolve(strict=True), Path(path))
     with TemporaryDirectory(dir="/private/tmp") as path:
