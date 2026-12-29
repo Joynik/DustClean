@@ -2,6 +2,7 @@ use super::*;
 use std::ops::Range;
 
 struct Review {
+    focus: FocusHandle,
     owner: WeakEntity<Workspace>,
     language: Text,
     plan: Plan,
@@ -13,7 +14,7 @@ struct Review {
     search: Entity<InputState>,
     excluded: bool,
     by_size: bool,
-    total: u64,
+    selection: Selection,
 
     error: Option<String>,
 }
@@ -83,7 +84,7 @@ impl Workspace {
                 let options = WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                         None,
-                        size(px(810.), px(555.)),
+                        size(px(852.), px(606.)),
                         cx,
                     ))),
                     window_min_size: Some(size(px(700.), px(430.))),
@@ -101,6 +102,8 @@ impl Workspace {
                         })
                         .detach();
                         let mut view = Review {
+                            selection: plan.selection(),
+                            focus: cx.focus_handle(),
                             owner,
                             language,
                             plan,
@@ -112,7 +115,6 @@ impl Workspace {
                             search,
                             excluded: false,
                             by_size: false,
-                            total: 0,
 
                             error: None,
                         };
@@ -148,13 +150,6 @@ impl Workspace {
 impl Review {
     fn filter(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).value().to_lowercase();
-        self.total = self
-            .plan
-            .rows
-            .iter()
-            .filter(|r| r.checked)
-            .map(|r| r.size)
-            .sum();
         self.sizes.clear();
         for r in &self.plan.rows {
             if (if self.excluded {
@@ -208,6 +203,7 @@ impl Review {
 
     fn check(&mut self, index: usize, value: bool, cx: &mut Context<Self>) {
         self.plan.check(index, value, false);
+        self.selection = self.plan.selection();
         self.filter(cx);
     }
 
@@ -246,6 +242,7 @@ impl Review {
             .unwrap_or(false);
         if saved {
             self.plan.check(index, false, true);
+            self.selection = self.plan.selection();
             self.filter(cx);
         } else {
             self.error = Some(self.language.missing().to_owned());
@@ -257,6 +254,7 @@ impl Review {
         let row = &self.plan.rows[index];
         let l = self.language;
         let path = row.path.clone();
+        let size = bytes(self.sizes.get(&row.path).copied().unwrap_or(row.size));
         let can_keep = !self.draft && !row.relative.to_string_lossy().contains(['\n', '\r']);
         let depth = if self.by_size {
             0
@@ -264,7 +262,8 @@ impl Review {
             row.relative.components().count().saturating_sub(1).min(8)
         };
         h_flex()
-            .h(px(57.))
+            .h(px(60.))
+            .hover(|d| d.bg(cx.theme().list_hover))
             .px_5()
             .w_full()
             .border_b_1()
@@ -284,11 +283,13 @@ impl Review {
                         .ghost()
                         .small()
                         .tooltip(l.expand())
-                        .label(if self.collapsed.contains(&row.path) {
-                            "▸"
+                        .accessibility_label(l.expand())
+                        .aria_expanded(!self.collapsed.contains(&row.path))
+                        .icon(Icon::new(if self.collapsed.contains(&row.path) {
+                            Glyph::ChevronRight
                         } else {
-                            "▾"
-                        })
+                            Glyph::ChevronDown
+                        }))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             let path = s.plan.rows[index].path.clone();
                             if !s.collapsed.remove(&path) {
@@ -305,11 +306,17 @@ impl Review {
                     } else {
                         Glyph::File
                     })
-                    .text_color(cx.theme().sidebar_accent_foreground),
+                    .text_color(if row.checked {
+                        cx.theme().sidebar_accent_foreground
+                    } else {
+                        cx.theme().muted_foreground
+                    }),
                 ),
             )
             .child(
                 v_flex()
+                    .id(("path", index))
+                    .tooltip(ui::hint(row.path.display().to_string()))
                     .min_w_0()
                     .flex_1()
                     .gap_1()
@@ -331,15 +338,24 @@ impl Review {
                     ),
             )
             .child(if row.eligible && !row.checked && row.available() {
-                l.hold().to_owned()
-            } else if row.directory {
-                bytes(self.sizes.get(&row.path).copied().unwrap_or_default())
+                h_flex()
+                    .id(("held", index))
+                    .gap_2()
+                    .tooltip(ui::hint(l.hold()))
+                    .child(
+                        Icon::new(Glyph::ShieldCheck)
+                            .small()
+                            .text_color(cx.theme().sidebar_accent_foreground),
+                    )
+                    .child(ui::note(size, cx))
+                    .into_any_element()
             } else {
-                bytes(row.size)
+                size.into_any_element()
             })
             .child(
                 Button::new(("preview-menu", index))
-                    .tooltip(format!("{} · {}", l.actions(), row.path.display()))
+                    .tooltip(l.actions())
+                    .accessibility_label(format!("{} · {}", l.actions(), row.path.display()))
                     .ghost()
                     .small()
                     .icon(Icon::new(Glyph::Ellipsis))
@@ -351,21 +367,28 @@ impl Review {
                             let view = view.clone();
                             let full_path = path.display().to_string();
                             let m = m
-                                .item(PopupMenuItem::new(l.copy_path()).on_click(
-                                    move |_, _, cx| {
-                                        cx.write_to_clipboard(ClipboardItem::new_string(
-                                            full_path.clone(),
-                                        ));
-                                    },
-                                ))
+                                .item(
+                                    PopupMenuItem::new(l.copy_path())
+                                        .icon(Icon::new(Glyph::Copy))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                full_path.clone(),
+                                            ));
+                                        }),
+                                )
                                 .item(
                                     PopupMenuItem::new(l.reveal())
+                                        .icon(Icon::new(Glyph::FolderOpen))
                                         .on_click(move |_, _, cx| cx.reveal_path(&path)),
                                 );
                             if always {
-                                m.item(PopupMenuItem::new(l.always()).on_click(move |_, _, cx| {
-                                    view.update(cx, |s, cx| s.always(index, cx)).ok();
-                                }))
+                                m.item(
+                                    PopupMenuItem::new(l.always())
+                                        .icon(Icon::new(Glyph::ShieldCheck))
+                                        .on_click(move |_, _, cx| {
+                                            view.update(cx, |s, cx| s.always(index, cx)).ok();
+                                        }),
+                                )
                             } else {
                                 m
                             }
@@ -376,7 +399,10 @@ impl Review {
 }
 
 impl Render for Review {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         let l = self.language;
         let t = cx.theme();
         let stale = !self.owner.upgrade().is_some_and(|o| {
@@ -386,62 +412,84 @@ impl Render for Review {
                 && o.read(cx).pending.is_none()
                 && o.read(cx).page == Page::Folders
         });
+        let by_size = self.by_size;
+        let owner = cx.weak_entity();
+        let permanent = self.selection.delete_count > 0;
+        let kept = self.selection.kept_bytes;
+        let sort = Button::new("sort")
+            .icon(Icon::new(Glyph::ArrowUpDown))
+            .label(if by_size { l.sort() } else { l.by_path() })
+            .tooltip(l.sort_by())
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |mut m, _, _| {
+                for (size, label) in [(false, l.by_path()), (true, l.sort())] {
+                    let view = owner.clone();
+                    m = m.item(PopupMenuItem::new(label).checked(size == by_size).on_click(
+                        move |_, _, cx| {
+                            view.update(cx, |s, cx| {
+                                s.by_size = size;
+                                s.filter(cx)
+                            })
+                            .ok();
+                        },
+                    ))
+                }
+                m
+            });
         v_flex()
             .size_full()
+            .track_focus(&self.focus)
             .on_action(|_: &Dismiss, w, _| w.remove_window())
             .bg(t.background)
             .text_color(t.foreground)
             .text_size(px(14.))
             .child(
                 h_flex()
-                    .p_4()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(t.border)
-                    .children(
+                    .flex_shrink_0()
+                    .px_5()
+                    .py_3()
+                    .gap_3()
+                    .child(ui::segments(cx).children(
                         [(false, l.included()), (true, l.kept())].map(|(value, label)| {
-                            Button::new(label)
+                            ui::choice(label, value == self.excluded, cx)
                                 .label(label)
-                                .when(value == self.excluded, |b| b.primary())
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.excluded = value;
                                     s.filter(cx)
                                 }))
                         }),
-                    )
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.search)))
+                    ))
                     .child(
-                        Button::new("sort")
-                            .ghost()
-                            .label(if self.by_size { l.by_path() } else { l.sort() })
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.by_size = !s.by_size;
-                                s.filter(cx)
-                            })),
-                    ),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&self.search)
+                                .prefix(Icon::new(Glyph::Search).small())
+                                .cleanable(true),
+                        ),
+                    )
+                    .child(sort),
             )
             .when(self.plan.incomplete > 0, |d| {
-                d.child(div().px_5().py_2().bg(t.muted).child(format!(
-                    "{} · {}",
-                    l.partial(),
-                    self.plan.incomplete
-                )))
+                d.child(ui::alert(
+                    format!("{} · {}", l.partial(), self.plan.incomplete),
+                    cx,
+                ))
             })
-            .when(stale && !self.draft, |d| {
-                d.child(div().px_4().child(l.stale()))
-            })
+            .when(stale && !self.draft, |d| d.child(ui::alert(l.stale(), cx)))
             .when(!self.draft, |d| {
-                d.child(div().px_4().child(runs::notice(&self.plan, l, cx)))
+                d.child(runs::notice(&self.plan, &self.selection, l, cx))
             })
-            .when_some(self.error.clone(), |d, e| d.child(e))
-            .when(self.visible.is_empty(), |d| {
+            .when(self.draft, |d| {
                 d.child(
-                    h_flex()
-                        .flex_1()
-                        .justify_center()
-                        .text_color(t.muted_foreground)
-                        .child(l.nothing()),
+                    div()
+                        .bg(t.muted)
+                        .px_5()
+                        .py_3()
+                        .child(ui::info(l.readonly(), cx)),
                 )
+            })
+            .when_some(self.error.clone(), |d, e| d.child(ui::alert(e, cx)))
+            .when(self.visible.is_empty(), |d| {
+                d.child(ui::empty(Glyph::Search, l.nothing(), cx))
             })
             .when(!self.visible.is_empty(), |d| {
                 d.child(
@@ -459,53 +507,18 @@ impl Render for Review {
                 )
             })
             .child(
-                h_flex()
-                    .p_4()
-                    .gap_3()
-                    .border_t_1()
-                    .border_color(t.border)
+                ui::footer(cx)
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
                             .gap_1()
-                            .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                            .child(ui::heading(format!(
                                 "{} {}",
-                                bytes(self.total),
+                                bytes(self.selection.trash_bytes + self.selection.delete_bytes),
                                 l.selected()
                             )))
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(t.muted_foreground)
-                                    .child(if self.draft {
-                                        format!(
-                                            "{} · {} {}",
-                                            l.readonly(),
-                                            l.kept(),
-                                            bytes(
-                                                self.plan
-                                                    .rows
-                                                    .iter()
-                                                    .filter(|r| !r.checked)
-                                                    .map(|r| r.size)
-                                                    .sum()
-                                            )
-                                        )
-                                    } else {
-                                        format!(
-                                            "{} {}",
-                                            l.kept(),
-                                            bytes(
-                                                self.plan
-                                                    .rows
-                                                    .iter()
-                                                    .filter(|r| !r.checked)
-                                                    .map(|r| r.size)
-                                                    .sum()
-                                            )
-                                        )
-                                    }),
-                            ),
+                            .child(ui::note(format!("{} · {}", l.kept(), bytes(kept)), cx)),
                     )
                     .child(
                         Button::new("done")
@@ -515,15 +528,15 @@ impl Render for Review {
                     .when(!self.draft, |d| {
                         d.child(
                             Button::new("review-clean")
-                                .danger()
-                                .disabled(stale || self.plan.count() == 0)
-                                .label(
-                                    if self.plan.rows.iter().any(|r| r.checked && r.permanent()) {
-                                        l.delete()
-                                    } else {
-                                        l.trash()
-                                    },
-                                )
+                                .when(permanent, |b| b.danger())
+                                .when(!permanent, |b| b.primary())
+                                .disabled(stale || (self.selection.trash_count == 0 && !permanent))
+                                .icon(Icon::new(if permanent {
+                                    Glyph::Eraser
+                                } else {
+                                    Glyph::Trash
+                                }))
+                                .label(if permanent { l.delete() } else { l.trash() })
                                 .on_click(cx.listener(|s, _, w, cx| {
                                     s.visible.clear();
                                     let owner = s.owner.clone();
@@ -536,7 +549,7 @@ impl Render for Review {
                                     if ok {
                                         w.remove_window()
                                     } else {
-                                        s.visible.clear();
+                                        s.selection = Selection::default();
                                         s.error = Some(s.language.stale().into());
                                         cx.notify()
                                     }

@@ -142,20 +142,23 @@ impl Workspace {
 
     pub(super) fn form(&self, editor: &Editor, cx: &Context<Self>) -> Div {
         let l = self.text();
+        let t = cx.theme();
         let mut body = v_flex()
             .id("edit-form")
             .min_h_0()
             .flex_1()
             .overflow_y_scroll()
-            .p_6()
-            .gap_3();
+            .bg(t.muted)
+            .p_5()
+            .gap_5();
         body = match editor {
-            Editor::Group(id, field) => {
-                body.child(l.group())
-                    .child(Input::new(field))
-                    .when_some(*id, |d, id| {
-                        d.child(
-                            h_flex().child(Button::new("remove-group").label(l.remove()).on_click(
+            Editor::Group(id, field) => body.child(
+                ui::panel(cx).child(
+                    ui::row(true, cx)
+                        .child(ui::label(Glyph::Folder, l.name(), cx))
+                        .child(div().flex_1().min_w_0().child(Input::new(field)))
+                        .when_some(*id, |d, id| {
+                            d.child(ui::icon("remove-group", Glyph::Trash, l.remove()).on_click(
                                 cx.listener(move |s, _, _, cx| {
                                     let mut c = s.config.clone();
                                     c.groups.retain(|g| g.id != id);
@@ -168,15 +171,25 @@ impl Workspace {
                                         s.editor = None
                                     }
                                 }),
-                            )),
-                        )
-                    })
-            }
-            Editor::Manual(input) => body.child(l.manual()).child(Input::new(input)),
-            Editor::Global(area) => body
-                .child(l.global())
-                .child(l.pattern())
-                .child(Textarea::new(area)),
+                            ))
+                        }),
+                ),
+            ),
+            Editor::Manual(input) => body.child(
+                ui::panel(cx)
+                    .py_4()
+                    .gap_2()
+                    .child(ui::heading(l.location()))
+                    .child(Input::new(input).prefix(Icon::new(Glyph::FolderOpen).small())),
+            ),
+            Editor::Global(area) => body.child(
+                ui::panel(cx)
+                    .py_4()
+                    .gap_3()
+                    .child(ui::heading(l.keep()))
+                    .child(Textarea::new(area))
+                    .child(ui::info(l.pattern(), cx)),
+            ),
             Editor::Local {
                 entry,
                 name,
@@ -185,104 +198,164 @@ impl Workspace {
                 days,
             } => body
                 .child(
-                    div()
-                        .truncate()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(display(&entry.path)),
-                )
-                .child(l.name())
-                .child(Input::new(name))
-                .when(!self.config.groups.is_empty(), |d| {
-                    d.child(
-                        h_flex().gap_2().flex_wrap().child(l.group()).children(
-                            std::iter::once((None, l.ungroup().to_owned()))
-                                .chain(
-                                    self.config
-                                        .groups
-                                        .iter()
-                                        .map(|g| (Some(g.id), g.name.clone())),
+                    ui::panel(cx)
+                        .child(
+                            ui::row(true, cx)
+                                .child(
+                                    Icon::new(if entry.directory {
+                                        Glyph::Folder
+                                    } else {
+                                        Glyph::File
+                                    })
+                                    .text_color(t.sidebar_accent_foreground),
                                 )
-                                .map(|(id, label)| {
-                                    Button::new(("membership", id.unwrap_or_default()))
-                                        .small()
-                                        .label(label)
-                                        .when(entry.group == id, |b| b.primary())
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            if let Some(Editor::Local { entry, .. }) = &mut s.editor
-                                            {
-                                                entry.group = id;
-                                                cx.notify()
-                                            }
-                                        }))
-                                }),
-                        ),
-                    )
-                })
+                                .child(
+                                    div()
+                                        .id("entry-path")
+                                        .tooltip(ui::hint(entry.path.display().to_string()))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_color(t.muted_foreground)
+                                        .child(display(&entry.path)),
+                                ),
+                        )
+                        .child(
+                            ui::row(false, cx)
+                                .child(div().w(px(124.)).child(l.name()))
+                                .child(div().flex_1().min_w_0().child(Input::new(name))),
+                        )
+                        .when(!self.config.groups.is_empty(), |d| {
+                            d.child(
+                                ui::row(false, cx)
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .child(div().w(px(124.)).child(l.group()))
+                                    .children(
+                                        std::iter::once((None, l.ungroup().to_owned()))
+                                            .chain(
+                                                self.config
+                                                    .groups
+                                                    .iter()
+                                                    .map(|g| (Some(g.id), g.name.clone())),
+                                            )
+                                            .map(|(id, label)| {
+                                                ui::choice(
+                                                    ("membership", id.unwrap_or_default()),
+                                                    entry.group == id,
+                                                    cx,
+                                                )
+                                                .small()
+                                                .max_w(px(310.))
+                                                .accessibility_label(label.clone())
+                                                .child(
+                                                    div()
+                                                        .id(("group-label", id.unwrap_or_default()))
+                                                        .tooltip(ui::hint(label.clone()))
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .child(label),
+                                                )
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    if let Some(Editor::Local { entry, .. }) =
+                                                        &mut s.editor
+                                                    {
+                                                        entry.group = id;
+                                                        cx.notify()
+                                                    }
+                                                }))
+                                            }),
+                                    ),
+                            )
+                        }),
+                )
                 .when(entry.directory, |d| {
                     d.child(
-                        h_flex().justify_between().child(l.keep()).child(
-                            Button::new("except")
-                                .small()
-                                .label(l.pick_keep())
-                                .on_click(cx.listener(|s, _, w, cx| s.pick_keep(w, cx))),
+                        ui::panel(cx)
+                            .py_3()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .child(ui::heading(l.keep()))
+                                    .child(
+                                        Button::new("except")
+                                            .ghost()
+                                            .icon(Icon::new(Glyph::FolderPlus))
+                                            .label(l.pick_keep())
+                                            .on_click(
+                                                cx.listener(|s, _, w, cx| s.pick_keep(w, cx)),
+                                            ),
+                                    ),
+                            )
+                            .child(Textarea::new(keep))
+                            .child(ui::note(l.pattern(), cx)),
+                    )
+                    .child(
+                        ui::section(l.filters(), cx).child(
+                            ui::panel(cx)
+                                .child(
+                                    ui::row(true, cx)
+                                        .child(ui::label(Glyph::ListFilter, l.only(), cx))
+                                        .child(
+                                            Switch::new("only")
+                                                .accessibility_label(l.only())
+                                                .checked(entry.only)
+                                                .on_change(cx.listener(|s, v, _, cx| {
+                                                    if let Some(Editor::Local { entry, .. }) =
+                                                        &mut s.editor
+                                                    {
+                                                        entry.only = *v;
+                                                        cx.notify()
+                                                    }
+                                                })),
+                                        ),
+                                )
+                                .when(entry.only, |d| {
+                                    d.child(div().pb_3().child(Textarea::new(include)))
+                                })
+                                .child(
+                                    ui::row(false, cx)
+                                        .child(ui::label(Glyph::Eye, l.hidden(), cx))
+                                        .child(
+                                            Switch::new("hidden")
+                                                .accessibility_label(l.hidden())
+                                                .checked(entry.hidden)
+                                                .on_change(cx.listener(|s, v, _, cx| {
+                                                    if let Some(Editor::Local { entry, .. }) =
+                                                        &mut s.editor
+                                                    {
+                                                        entry.hidden = *v;
+                                                        cx.notify()
+                                                    }
+                                                })),
+                                        ),
+                                )
+                                .child(
+                                    ui::row(false, cx)
+                                        .child(ui::label(Glyph::Clock, l.age(), cx))
+                                        .child(div().w(px(108.)).child(Input::new(days))),
+                                ),
                         ),
-                    )
-                    .child(Textarea::new(keep))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(cx.theme().muted_foreground)
-                            .child(l.pattern()),
-                    )
-                    .child(
-                        Checkbox::new("only")
-                            .label(l.only())
-                            .checked(entry.only)
-                            .on_change(cx.listener(|s, v, _, cx| {
-                                if let Some(Editor::Local { entry, .. }) = &mut s.editor {
-                                    entry.only = *v;
-                                    cx.notify()
-                                }
-                            })),
-                    )
-                    .when(entry.only, |d| d.child(Textarea::new(include)))
-                    .child(
-                        Checkbox::new("hidden")
-                            .label(l.hidden())
-                            .checked(entry.hidden)
-                            .on_change(cx.listener(|s, v, _, cx| {
-                                if let Some(Editor::Local { entry, .. }) = &mut s.editor {
-                                    entry.hidden = *v;
-                                    cx.notify()
-                                }
-                            })),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(l.age())
-                            .child(div().w(px(120.)).child(Input::new(days))),
                     )
                 }),
         };
         v_flex().flex_1().min_h_0().child(body).child(
-            h_flex()
-                .justify_end()
-                .p_4()
-                .gap_2()
-                .border_t_1()
-                .border_color(cx.theme().border)
+            ui::footer(cx)
                 .when(
                     matches!(editor, Editor::Local { .. } | Editor::Global(_)),
                     |d| {
                         d.child(
                             Button::new("draft")
+                                .ghost()
+                                .icon(Icon::new(Glyph::Eye))
                                 .label(l.preview())
                                 .disabled(self.preparing)
                                 .on_click(cx.listener(|s, _, _, cx| s.commit_form(true, cx))),
                         )
                     },
                 )
+                .child(div().flex_1())
                 .child(
                     Button::new("cancel")
                         .ghost()
@@ -314,73 +387,101 @@ impl Workspace {
             (Appearance::Light, l.light()),
             (Appearance::Dark, l.dark()),
         ];
+        let language = ui::segments(cx).children(labels.map(|(value, label)| {
+            ui::choice(label, value == self.config.language, cx)
+                .label(label)
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let mut c = s.config.clone();
+                    c.language = value;
+                    s.save(c, cx);
+                }))
+        }));
+        let appearance = ui::segments(cx).children(themes.map(|(value, label)| {
+            ui::choice(label, value == self.config.appearance, cx)
+                .label(label)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    let mut c = s.config.clone();
+                    c.appearance = value;
+                    if s.save(c, cx) {
+                        style::apply(value, w, cx)
+                    }
+                }))
+        }));
+        let step = |delta: i16, glyph| {
+            let next = self
+                .config
+                .sidebar
+                .saturating_add_signed(delta)
+                .clamp(166, 248);
+            ui::icon(
+                ("width", next as usize),
+                glyph,
+                format!("{} · {}", l.sidebar(), next),
+            )
+            .small()
+            .disabled(next == self.config.sidebar)
+            .on_click(cx.listener(move |s, _, _, cx| {
+                let mut c = s.config.clone();
+                c.sidebar = next;
+                s.save(c, cx);
+            }))
+        };
+        let general = ui::panel(cx)
+            .child(
+                ui::row(true, cx)
+                    .child(ui::label(Glyph::Languages, l.language(), cx))
+                    .child(language),
+            )
+            .child(
+                ui::row(false, cx)
+                    .child(ui::label(Glyph::Monitor, l.appearance(), cx))
+                    .child(appearance),
+            )
+            .child(
+                ui::row(false, cx)
+                    .child(ui::label(Glyph::PanelLeft, l.sidebar(), cx))
+                    .child(
+                        ui::segments(cx)
+                            .child(step(-12, Glyph::Minus))
+                            .child(
+                                div()
+                                    .w(px(45.))
+                                    .text_center()
+                                    .child(self.config.sidebar.to_string()),
+                            )
+                            .child(step(12, Glyph::Plus)),
+                    ),
+            );
         v_flex()
             .id("preferences")
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .bg(cx.theme().muted)
+            .p_5()
             .gap_5()
-            .p_6()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(l.language()))
-                    .children(labels.map(|(value, label)| {
-                        Button::new(label)
-                            .label(label)
-                            .when(value == self.config.language, |b| b.primary())
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                let mut c = s.config.clone();
-                                c.language = value;
-                                s.save(c, cx);
-                            }))
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(l.appearance()))
-                    .children(themes.map(|(value, label)| {
-                        Button::new(label)
-                            .label(label)
-                            .when(value == self.config.appearance, |b| b.primary())
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                let mut c = s.config.clone();
-                                c.appearance = value;
-                                if s.save(c, cx) {
-                                    style::apply(value, w, cx)
-                                }
-                            }))
-                    })),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(l.global()))
-                    .child(self.config.exclusions.len().to_string())
-                    .child(
-                        Button::new("global")
-                            .label(l.edit())
-                            .on_click(cx.listener(|s, _, w, cx| s.edit(None, w, cx))),
-                    ),
-            )
+            .child(ui::section(l.general(), cx).child(general))
             .child(self.preferences(cx))
             .child(
-                v_flex()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_5()
-                    .gap_3()
-                    .child(l.about())
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .child(ghost(40., cx))
-                            .child(format!("DustClean {}", env!("CARGO_PKG_VERSION")))
-                            .child(Button::new("github").ghost().label("GitHub").on_click(
-                                |_, _, cx| cx.open_url("https://github.com/Joynik/DustClean"),
-                            )),
+                ui::section(l.about(), cx).child(
+                    ui::panel(cx).child(
+                        ui::row(true, cx)
+                            .child(ghost(34., cx))
+                            .child(ui::heading("DustClean"))
+                            .child(ui::note(env!("CARGO_PKG_VERSION"), cx))
+                            .child(div().flex_1())
+                            .child(
+                                gpui_kit::component::link::Link::new("github")
+                                    .href("https://github.com/Joynik/DustClean")
+                                    .child(
+                                        h_flex()
+                                            .gap_1()
+                                            .child("GitHub")
+                                            .child(Icon::new(Glyph::ExternalLink).small()),
+                                    ),
+                            ),
                     ),
+                ),
             )
     }
 }

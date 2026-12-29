@@ -41,3 +41,6 @@ the drive name before cleanup.
 Open **Tools** to clear caches and build files from apps such as Docker, Xcode, npm and Cargo.
 Review the exact commands before you run them. These commands bypass Trash and ignore folder
 exclusions. For Docker volumes, DustClean shows you the list and starts with nothing selected.
+
+If you have several Python versions, open the gear beside **pip** and choose one. DustClean shows
+the exact interpreter it will use. Different Python versions can share the same pip cache.

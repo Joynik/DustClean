@@ -87,6 +87,16 @@ impl Row {
 }
 
 #[derive(Default, Debug)]
+pub struct Selection {
+    pub trash_bytes: u64,
+    pub delete_bytes: u64,
+    pub kept_bytes: u64,
+    pub trash_count: usize,
+    pub delete_count: usize,
+    pub drives: BTreeSet<String>,
+}
+
+#[derive(Default, Debug)]
 pub struct Plan {
     pub rows: Vec<Row>,
     pub warnings: Vec<String>,
@@ -180,17 +190,31 @@ impl Plan {
             }
         }
     }
+    pub fn selection(&self) -> Selection {
+        let mut selection = Selection::default();
+        for row in &self.rows {
+            if !row.checked {
+                selection.kept_bytes += row.size;
+                continue;
+            }
+            if row.permanent {
+                selection.delete_count += 1;
+                selection.delete_bytes += row.size;
+            } else {
+                selection.trash_count += 1;
+                selection.trash_bytes += row.size;
+            }
+            if let Some(name) = row.external()
+                && !selection.drives.contains(name)
+            {
+                selection.drives.insert(name.to_owned());
+            }
+        }
+        selection
+    }
     pub fn totals(&self) -> (u64, u64) {
-        self.rows
-            .iter()
-            .filter(|r| r.checked)
-            .fold((0, 0), |(trash, deleted), r| {
-                if r.permanent {
-                    (trash, deleted + r.size)
-                } else {
-                    (trash + r.size, deleted)
-                }
-            })
+        let s = self.selection();
+        (s.trash_bytes, s.delete_bytes)
     }
     pub fn drives(&self) -> BTreeSet<&str> {
         self.rows

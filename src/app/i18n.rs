@@ -31,7 +31,7 @@ messages! {
     scanning:"Scanning…","Подсчёт…","Підрахунок…";
     missing:"Unavailable","Недоступно","Недоступно";
     partial:"Partial scan","Неполный расчёт","Неповний підрахунок";
-    preview:"Preview…","Просмотр…","Перегляд…";
+    preview:"Preview…","Просмотр","Перегляд";
     reveal:"Reveal in Finder","Показать в Finder","Показати у Finder";
     remove:"Remove from list","Убрать из списка","Вилучити зі списку";
     edit:"Edit…","Изменить…","Змінити…";
@@ -153,6 +153,31 @@ messages! {
     unknown_size:"Size unknown","Размер неизвестен","Розмір невідомий";
     review_title:"Preview","Просмотр","Перегляд";
     denied:"Access denied","Нет доступа","Немає доступу";
+    general:"General","Основные","Загальні";
+    destination:"Destination","Куда удалять","Куди видаляти";
+    data:"Data","Данные","Дані";
+    transfer:"Configuration","Конфигурация","Конфігурація";
+    review_hint:"Check the selection before cleaning.","Проверять список перед очисткой.","Перевіряти список перед очищенням.";
+    consent_label:"Allow permanent deletion without preview","Разрешить удаление навсегда без просмотра","Дозволити остаточне видалення без перегляду";
+    python:"Python interpreter","Интерпретатор Python","Інтерпретатор Python";
+    pip_shared:"Python versions may share the same pip cache.","У разных версий Python может быть общий кэш pip.","Різні версії Python можуть мати спільний кеш pip.";
+    python_missing:"Choose an available Python version","Выберите доступную версию Python","Виберіть доступну версію Python";
+    tool_settings:"Tool settings","Настройки инструментов","Налаштування інструментів";
+    folder_settings:"Folder settings","Настройки папки","Налаштування папки";
+    file_settings:"File settings","Настройки файла","Налаштування файлу";
+    location:"Path","Путь","Шлях";
+    sort_by:"Sort by","Сортировка","Сортування";
+    record_hint:"The last ten cleanups appear here.","Здесь появятся последние десять очисток.","Тут з’являться останні десять очищень.";
+    tool_hint:"Choose which tools appear and which operations are selected by default.","Выберите видимые инструменты и операции по умолчанию.","Виберіть видимі інструменти та типові операції.";
+    command_failed:"Command failed","Команда завершилась с ошибкой","Команда завершилася помилкою";
+    output:"Command output","Вывод команд","Вивід команд";
+    inspect:"Preview and estimates","Просмотр и оценка","Перегляд та оцінка";
+    filters:"Filters","Фильтры","Фільтри";
+    select_tool:"Select tool","Выбрать инструмент","Вибрати інструмент";
+    dismiss:"Dismiss","Закрыть","Закрити";
+    recovery:"Restore settings","Восстановление настроек","Відновлення налаштувань";
+    close_hint:"Stop after the current operation and close DustClean? Completed actions cannot be undone.","Остановить очистку после текущей операции и закрыть DustClean? Уже выполненные действия отменить нельзя.","Зупинити очищення після поточної операції й закрити DustClean? Виконані дії скасувати неможливо.";
+    seconds:"s","с","с";
     sort_order:"Order and groups","Порядок и группы","Порядок і групи";
 }
 impl Text {

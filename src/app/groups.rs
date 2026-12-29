@@ -11,30 +11,42 @@ impl Workspace {
     pub(super) fn folder_menu(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let l = self.text();
         let weak = cx.weak_entity();
+        let current = self.sort;
         Button::new("organize")
             .ghost()
             .icon(Icon::new(Glyph::Ellipsis))
             .tooltip(l.sort_order())
+            .accessibility_label(l.sort_order())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |m, _, _| {
                 let new = weak.clone();
                 let path = weak.clone();
                 let mut menu = m
-                    .item(PopupMenuItem::new(l.manual()).on_click(move |_, w, cx| {
-                        path.update(cx, |s, cx| s.manual(w, cx)).ok();
-                    }))
-                    .item(PopupMenuItem::new(l.new_group()).on_click(move |_, w, cx| {
-                        new.update(cx, |s, cx| s.edit_group(None, w, cx)).ok();
-                    }))
+                    .item(
+                        PopupMenuItem::new(l.manual())
+                            .icon(Icon::new(Glyph::FolderOpen))
+                            .on_click(move |_, w, cx| {
+                                path.update(cx, |s, cx| s.manual(w, cx)).ok();
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(l.new_group())
+                            .icon(Icon::new(Glyph::FolderPlus))
+                            .on_click(move |_, w, cx| {
+                                new.update(cx, |s, cx| s.edit_group(None, w, cx)).ok();
+                            }),
+                    )
                     .separator();
                 for (sort, title) in [(0, l.order()), (1, l.by_name()), (2, l.sort())] {
                     let view = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(title).on_click(move |_, _, cx| {
-                        view.update(cx, |s, cx| {
-                            s.sort = sort;
-                            cx.notify()
-                        })
-                        .ok();
-                    }))
+                    menu = menu.item(PopupMenuItem::new(title).checked(current == sort).on_click(
+                        move |_, _, cx| {
+                            view.update(cx, |s, cx| {
+                                s.sort = sort;
+                                cx.notify()
+                            })
+                            .ok();
+                        },
+                    ))
                 }
                 menu
             })
@@ -127,8 +139,14 @@ impl Workspace {
             .child(
                 Button::new(("fold", id))
                     .ghost()
-                    .label(if g.collapsed { "▸" } else { "▾" })
+                    .icon(Icon::new(if g.collapsed {
+                        Glyph::ChevronRight
+                    } else {
+                        Glyph::ChevronDown
+                    }))
                     .tooltip(l.expand())
+                    .accessibility_label(l.expand())
+                    .aria_expanded(!g.collapsed)
                     .on_click(cx.listener(move |s, _, _, cx| {
                         let mut c = s.config.clone();
                         if let Some(g) = c.groups.iter_mut().find(|g| g.id == id) {
@@ -139,6 +157,8 @@ impl Workspace {
             )
             .child(
                 div()
+                    .id(("group-name", id))
+                    .tooltip(ui::hint(g.name.clone()))
                     .flex_1()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
@@ -146,9 +166,7 @@ impl Workspace {
             )
             .child(bytes(total))
             .child(
-                Button::new(("rename", id))
-                    .ghost()
-                    .label(l.edit())
+                ui::icon(("rename", id), Glyph::Pencil, l.edit())
                     .on_click(cx.listener(move |s, _, w, cx| s.edit_group(Some(&edit), w, cx))),
             )
     }

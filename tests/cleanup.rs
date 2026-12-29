@@ -282,3 +282,36 @@ fn swapped_parent_symlink_cannot_redirect_deletion() {
     assert_eq!(s.delete_count, 0);
     assert_eq!(fs::read_to_string(dir.join("file")).unwrap(), "old");
 }
+
+#[test]
+fn preview_distinguishes_empty_files_from_an_empty_selection() {
+    let (_tmp, root, dir) = setup();
+    fs::write(root.join("empty"), "").unwrap();
+    fs::write(root.join("keep"), "kept").unwrap();
+    let fake = Fake {
+        external: true,
+        ..Default::default()
+    };
+    let mut p = plan(&root, &dir, &fake, false);
+    let keep = p
+        .rows
+        .iter()
+        .position(|r| r.path.ends_with("keep"))
+        .unwrap();
+    p.check(keep, false, false);
+    let selection = p.selection();
+    assert_eq!((selection.trash_count, selection.delete_count), (0, 1));
+    assert_eq!(
+        (
+            selection.trash_bytes,
+            selection.delete_bytes,
+            selection.kept_bytes
+        ),
+        (0, 0, 4)
+    );
+    assert!(selection.drives.contains("Test"));
+    p.check(1 - keep, false, false);
+    let empty = p.selection();
+    assert_eq!(empty.delete_count, 0);
+    assert!(empty.drives.is_empty());
+}

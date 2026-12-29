@@ -17,26 +17,72 @@ impl Run {
         self.active.is_some() || self.pending.is_some() || self.result.is_some()
     }
 }
-pub(super) fn notice(plan: &Plan, l: Text, cx: &App) -> Div {
-    let mut body = v_flex().gap_1().text_sm();
-    for drive in plan.drives() {
-        body = body.child(
-            div()
-                .text_color(cx.theme().danger)
-                .child(l.external().replace("{}", drive)),
-        )
+pub(super) fn notice(plan: &Plan, selection: &Selection, l: Text, cx: &App) -> Div {
+    let t = cx.theme();
+    let mut body = v_flex().flex_shrink_0();
+    if !selection.drives.is_empty() || !plan.warnings.is_empty() {
+        let mut warnings = v_flex()
+            .id("drive-warnings")
+            .max_h(px(86.))
+            .overflow_y_scroll();
+        if !selection.drives.is_empty() {
+            let names = selection
+                .drives
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            warnings =
+                warnings.child(ui::alert(l.external().replace("{}", &names), cx).items_start());
+        }
+        if !plan.warnings.is_empty() {
+            warnings = warnings.child(
+                ui::alert(
+                    format!(
+                        "{} · {}\n{}",
+                        l.unknown(),
+                        plan.warnings.len(),
+                        plan.warnings.join("\n")
+                    ),
+                    cx,
+                )
+                .items_start(),
+            );
+        }
+        body = body.child(warnings);
     }
-    if !plan.warnings.is_empty() {
-        body = body.child(format!("{} · {}", l.unknown(), plan.warnings.join(", ")))
-    }
-    let (a, b) = plan.totals();
-    body.child(format!(
-        "{} {}    ·    {} {}",
-        l.trash(),
-        bytes(a),
-        l.delete(),
-        bytes(b)
-    ))
+    body.child(
+        h_flex()
+            .gap_5()
+            .px_5()
+            .py_3()
+            .bg(t.muted)
+            .border_y_1()
+            .border_color(t.border)
+            .child(ui::metric(
+                Glyph::Trash,
+                l.trash(),
+                bytes(selection.trash_bytes),
+                if selection.trash_count > 0 {
+                    t.sidebar_accent_foreground
+                } else {
+                    t.muted_foreground
+                },
+                cx,
+            ))
+            .child(div().w(px(1.)).h(px(36.)).bg(t.border))
+            .child(ui::metric(
+                Glyph::Eraser,
+                l.delete(),
+                bytes(selection.delete_bytes),
+                if selection.delete_count > 0 {
+                    t.danger
+                } else {
+                    t.muted_foreground
+                },
+                cx,
+            )),
+    )
 }
 
 impl Workspace {
@@ -149,8 +195,7 @@ impl Workspace {
         .detach();
     }
     pub(super) fn clear_history(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        Button::new("clear-history")
-            .label(self.text().clear())
+        ui::icon("clear-history", Glyph::Trash, self.text().clear())
             .disabled(self.run.history.is_empty())
             .on_click(cx.listener(|s, _, _, cx| {
                 if let Some(store) = &s.store {
@@ -164,58 +209,99 @@ impl Workspace {
     }
     fn report(&self, r: &Summary, cx: &App) -> Div {
         let l = self.text();
-        let status = if r.stopped {
-            l.stopped()
+        let t = cx.theme();
+        let (status, icon, color) = if r.stopped {
+            (l.stopped(), Glyph::Ban, t.muted_foreground)
         } else if r.failed > 0 {
-            l.failed()
+            (l.failed(), Glyph::CircleAlert, t.danger)
         } else if r.skipped > 0 {
-            l.skipped()
+            (l.skipped(), Glyph::Info, t.muted_foreground)
         } else {
-            l.done()
+            (l.done(), Glyph::CircleCheck, t.sidebar_accent_foreground)
         };
         let mut body = v_flex()
             .flex_shrink_0()
-            .border_b_1()
-            .border_color(cx.theme().border)
             .py_4()
-            .gap_2()
+            .gap_3()
             .child(
                 h_flex()
                     .gap_3()
+                    .when(self.run.result.is_some(), |d| d.child(ghost(40., cx)))
                     .child(
-                        div()
+                        v_flex()
+                            .min_w_0()
                             .flex_1()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(r.targets.join(", ")),
+                            .gap_1()
+                            .child(ui::heading(r.targets.join(", ")))
+                            .child(ui::note(
+                                format!(
+                                    "{}  ·  {:.2} {}",
+                                    r.started.replace('T', " "),
+                                    r.duration_ms as f64 / 1000.,
+                                    l.seconds()
+                                ),
+                                cx,
+                            )),
                     )
-                    .child(status),
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_1p5()
+                            .text_color(color)
+                            .text_size(px(13.))
+                            .child(Icon::new(icon).small())
+                            .child(status),
+                    ),
             )
-            .child(format!(
-                "{}  ·  {:.2} s",
-                r.started,
-                r.duration_ms as f64 / 1000.
-            ))
-            .child(format!(
-                "{} {}    ·    {} {}    ·    {} {}",
-                l.processed(),
-                r.processed,
-                l.skipped(),
-                r.skipped,
-                l.failed(),
-                r.failed
-            ));
+            .child(
+                h_flex().flex_wrap().gap_4().children(
+                    [
+                        (l.processed(), r.processed),
+                        (l.skipped(), r.skipped),
+                        (l.failed(), r.failed),
+                    ]
+                    .map(|(key, n)| {
+                        h_flex()
+                            .gap_2()
+                            .child(ui::note(key, cx))
+                            .child(ui::heading(n.to_string()))
+                    }),
+                ),
+            );
         if !r.tools {
             body = body
-                .child(format!(
-                    "{} {} ({})    ·    {} {} ({})",
-                    l.moved(),
-                    bytes(r.moved),
-                    r.trash_count,
-                    l.deleted(),
-                    bytes(r.deleted),
-                    r.delete_count
-                ))
-                .when(r.trash_count > 0, |d| d.child(l.trash_note()));
+                .child(
+                    h_flex()
+                        .p_3()
+                        .rounded_md()
+                        .gap_3()
+                        .bg(t.muted)
+                        .child(ui::metric(
+                            Glyph::Trash,
+                            l.moved(),
+                            format!("{} ({})", bytes(r.moved), r.trash_count),
+                            if r.trash_count > 0 {
+                                t.sidebar_accent_foreground
+                            } else {
+                                t.muted_foreground
+                            },
+                            cx,
+                        ))
+                        .child(ui::metric(
+                            Glyph::Eraser,
+                            l.deleted(),
+                            format!("{} ({})", bytes(r.deleted), r.delete_count),
+                            if r.delete_count > 0 {
+                                t.danger
+                            } else {
+                                t.muted_foreground
+                            },
+                            cx,
+                        )),
+                )
+                .when(r.trash_count > 0 && self.run.result.is_some(), |d| {
+                    d.child(ui::info(l.trash_note(), cx))
+                });
         }
         body.children(
             r.reclaimed
@@ -223,59 +309,103 @@ impl Workspace {
                 .map(|size| format!("{} {size}", l.reclaimed())),
         )
         .children(r.errors.iter().map(|e| {
-            div().text_sm().text_color(cx.theme().danger).child(
+            ui::alert(
                 if e.starts_with('/') && !e.contains(" — ") {
                     format!("{} · {e}", l.blocked())
                 } else if let Some((name, reason)) = e.split_once(" — ") {
                     format!("{name} · {}", l.describe(reason))
+                } else if r.tools
+                    && let Some(op) = tools::CATALOG
+                        .iter()
+                        .find(|op| format!("{} · {:?}", op.tool, op.id) == *e)
+                {
+                    format!("{} · {} — {}", op.tool, op.label(l.0), l.command_failed())
                 } else {
                     e.clone()
                 },
+                cx,
             )
+            .rounded_md()
         }))
     }
     pub(super) fn history_view(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let l = self.text();
         v_flex()
             .flex_1()
             .min_h_0()
-            .p_5()
-            .child(h_flex().justify_end().child(self.clear_history(cx)))
-            .child(
-                v_flex()
-                    .id("records")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .when(self.run.history.is_empty(), |d| {
-                        d.child(self.text().nohistory())
-                    })
-                    .children(self.run.history.iter().map(|r| self.report(r, cx))),
-            )
+            .when(self.run.history.is_empty(), |d| {
+                d.child(
+                    ui::empty(Glyph::Clock, l.nohistory(), cx).child(ui::note(l.record_hint(), cx)),
+                )
+            })
+            .when(!self.run.history.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .id("records")
+                        .flex_1()
+                        .min_h_0()
+                        .px_5()
+                        .overflow_y_scroll()
+                        .children(self.run.history.iter().map(|r| {
+                            self.report(r, cx)
+                                .border_b_1()
+                                .border_color(cx.theme().border)
+                        })),
+                )
+            })
     }
     pub(super) fn run_view(&self, w: &mut Window, cx: &Context<Self>) -> Div {
         let l = self.text();
-        let mut body = v_flex().flex_1().min_h_0().p_6().gap_4();
+        let mut body = v_flex().flex_1().min_h_0();
         if let Some((control, count)) = &self.run.active {
             w.request_animation_frame();
-            body = body
-                .child(ghost(48., cx))
-                .when(self.page == Page::Tools, |d| {
-                    d.child(gpui_kit::component::spinner::Spinner::new())
+            let done = control.completed();
+            let progress = v_flex()
+                .flex_1()
+                .min_h_0()
+                .p_5()
+                .gap_4()
+                .child(
+                    h_flex()
+                        .gap_3()
+                        .child(ghost(42., cx))
+                        .child(ui::heading(format!(
+                            "{} {} / {}",
+                            l.processed(),
+                            done,
+                            count
+                        )))
+                        .when(self.page == Page::Tools, |d| {
+                            d.child(gpui_kit::component::spinner::Spinner::new())
+                        }),
+                )
+                .when(self.page != Page::Tools && *count > 0, |d| {
+                    d.child(
+                        div().h(px(6.)).rounded_full().bg(cx.theme().border).child(
+                            div()
+                                .h_full()
+                                .rounded_full()
+                                .bg(cx.theme().primary)
+                                .w(relative((done as f32 / *count as f32).min(1.))),
+                        ),
+                    )
                 })
-                .child(control.current())
-                .child(format!(
-                    "{} {} / {}",
-                    l.processed(),
-                    control.completed(),
-                    count
-                ));
+                .child(
+                    div()
+                        .id("current")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(ui::note(control.current(), cx)),
+                );
+            body = body.child(progress);
             if control.stopped() {
-                return body.child(l.stopping());
+                return body.child(ui::footer(cx).child(ui::info(l.stopping(), cx)));
             }
             if self.run.closing {
-                return body.child(
-                    h_flex()
-                        .gap_2()
+                return body.child(ui::alert(l.close_hint(), cx)).child(
+                    ui::footer(cx)
+                        .justify_end()
+                        .flex_wrap()
                         .child(Button::new("continue").label(l.continue_run()).on_click(
                             cx.listener(|s, _, _, cx| {
                                 s.run.closing = false;
@@ -299,21 +429,30 @@ impl Workspace {
             }
             let control = control.clone();
             return body.child(
-                h_flex().child(
+                ui::footer(cx).justify_end().child(
                     Button::new("stop")
+                        .danger()
                         .label(l.stop())
                         .on_click(move |_, _, _| control.stop()),
                 ),
             );
         }
         if let Some(p) = &self.run.pending {
+            let selection = p.selection();
             let consent = self.config.permanent && !self.config.consent;
             return body
-                .child(notice(p, l, cx))
-                .when(consent, |d| d.child(l.confirm()))
                 .child(
-                    h_flex()
-                        .gap_2()
+                    v_flex()
+                        .id("confirmation")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .child(notice(p, &selection, l, cx)),
+                )
+                .when(consent, |d| d.child(ui::alert(l.confirm(), cx).py_4()))
+                .child(
+                    ui::footer(cx)
+                        .justify_end()
                         .child(
                             Button::new("cancel-run")
                                 .label(l.cancel())
@@ -330,7 +469,7 @@ impl Workspace {
                                 } else {
                                     l.clean()
                                 })
-                                .disabled(p.count() == 0)
+                                .disabled(selection.trash_count + selection.delete_count == 0)
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if consent {
                                         let mut c = s.config.clone();
@@ -356,7 +495,7 @@ impl Workspace {
                         || e.contains("257")
                         || e.contains("513")
                 });
-            let mut actions = h_flex().gap_2().flex_wrap();
+            let mut actions = ui::footer(cx).flex_wrap();
             if denied {
                 actions=actions.child(Button::new("request-access").label(l.access()).on_click(cx.listener(|s,_,_,cx|s.authorize_retry(cx))))
                     .child(Button::new("access").label(l.permission()).on_click(|_,_,cx|cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")));
@@ -392,23 +531,21 @@ impl Workspace {
                     })),
             );
             body = body
-                .child(h_flex().gap_3().child(ghost(46., cx)).child(l.results()))
                 .child(
                     v_flex()
                         .id("result")
+                        .px_5()
+                        .pb_4()
+                        .gap_2()
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
                         .child(self.report(r, cx))
                         .when(!self.run.output.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_sm()
-                                    .child(self.run.output.clone()),
-                            )
+                            d.child(ui::heading(l.output()))
+                                .child(ui::output(self.run.output.clone(), cx))
                         })
-                        .when(denied, |d| d.child(l.access_hint())),
+                        .when(denied, |d| d.child(ui::info(l.access_hint(), cx))),
                 )
                 .child(actions);
         }

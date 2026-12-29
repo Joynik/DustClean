@@ -144,6 +144,7 @@ impl Workspace {
             let remove = weak.clone();
             m.item(
                 PopupMenuItem::new(l.clean())
+                    .icon(Icon::new(Glyph::BrushCleaning))
                     .disabled(missing)
                     .on_click(move |_, _, cx| {
                         clean.update(cx, |s, cx| s.clean(Some(id), cx)).ok();
@@ -151,31 +152,41 @@ impl Workspace {
             )
             .item(
                 PopupMenuItem::new(l.preview())
+                    .icon(Icon::new(Glyph::Eye))
                     .disabled(missing)
                     .on_click(move |_, _, cx| {
                         preview.update(cx, |s, cx| s.preview(Some(id), cx)).ok();
                     }),
             )
-            .item(PopupMenuItem::new(l.edit()).on_click(move |_, w, cx| {
-                edit.update(cx, |s, cx| s.edit(Some(id), w, cx)).ok();
-            }))
+            .item(
+                PopupMenuItem::new(l.edit())
+                    .icon(Icon::new(Glyph::Pencil))
+                    .on_click(move |_, w, cx| {
+                        edit.update(cx, |s, cx| s.edit(Some(id), w, cx)).ok();
+                    }),
+            )
             .item(
                 PopupMenuItem::new(l.reveal())
+                    .icon(Icon::new(Glyph::FolderOpen))
                     .disabled(missing)
                     .on_click(move |_, _, cx| cx.reveal_path(&path)),
             )
             .separator()
-            .item(PopupMenuItem::new(l.remove()).on_click(move |_, _, cx| {
-                remove
-                    .update(cx, |s, cx| {
-                        let mut c = s.config.clone();
-                        c.entries.retain(|e| e.id != id);
-                        if s.save(c, cx) {
-                            s.status.remove(&id);
-                        }
-                    })
-                    .ok();
-            }))
+            .item(
+                PopupMenuItem::new(l.remove())
+                    .icon(Icon::new(Glyph::ListMinus))
+                    .on_click(move |_, _, cx| {
+                        remove
+                            .update(cx, |s, cx| {
+                                let mut c = s.config.clone();
+                                c.entries.retain(|e| e.id != id);
+                                if s.save(c, cx) {
+                                    s.status.remove(&id);
+                                }
+                            })
+                            .ok();
+                    }),
+            )
         }
     }
 
@@ -250,6 +261,8 @@ impl Workspace {
                             )
                             .child(
                                 v_flex()
+                                    .id(("entry-path", id))
+                                    .tooltip(ui::hint(format!("{}\n{}", e.name, e.path.display())))
                                     .flex_1()
                                     .min_w_0()
                                     .pr_2()
@@ -294,6 +307,7 @@ impl Workspace {
                         h_flex().w(px(46.)).justify_end().child(
                             Button::new(("menu", id))
                                 .tooltip(l.actions())
+                                .accessibility_label(format!("{} · {}", l.actions(), e.name))
                                 .ghost()
                                 .small()
                                 .icon(Icon::new(Glyph::Ellipsis))
@@ -394,28 +408,23 @@ impl Workspace {
         if !drives.is_empty() {
             page = page.child(
                 div()
-                    .px_6()
-                    .py_2()
-                    .text_sm()
-                    .text_color(t.danger)
-                    .child(l.external().replace("{}", &drives.join(", "))),
+                    .id("external-drives")
+                    .max_h(px(86.))
+                    .overflow_y_scroll()
+                    .child(ui::alert(
+                        l.external().replace("{}", &drives.join(", ")),
+                        cx,
+                    )),
             );
         }
         page.child(
-            h_flex()
-                .h(px(72.))
-                .flex_shrink_0()
-                .border_t_1()
-                .border_color(t.border)
-                .px_6()
-                .gap_3()
+            ui::footer(cx)
                 .child(self.preview_toggle(cx))
                 .child(div().flex_1())
                 .child(
                     Button::new("preview")
                         .ghost()
-                        .h(px(36.))
-                        .px_4()
+                        .flex_shrink_0()
                         .icon(Icon::new(Glyph::Eye))
                         .label(l.preview())
                         .disabled(n.checked == 0 || self.preparing)

@@ -4,7 +4,7 @@ mod groups;
 mod preferences;
 mod runs;
 use dustclean::{
-    cleanup::{Control, Plan},
+    cleanup::{Control, Plan, Selection},
     history::{self, Summary},
     platform::{Mac, Platform},
 };
@@ -14,6 +14,7 @@ mod review;
 mod style;
 mod table;
 mod tool_view;
+mod ui;
 use dustclean::tools;
 
 use anyhow::Result;
@@ -30,6 +31,7 @@ use gpui_kit::{
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+        switch::Switch,
         v_flex,
     },
     prelude::FluentBuilder,
@@ -62,6 +64,7 @@ struct Totals {
 }
 
 pub struct Workspace {
+    focus: FocusHandle,
     config: Config,
     store: Option<Store>,
     page: Page,
@@ -84,6 +87,7 @@ pub struct Workspace {
 impl Workspace {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let s = Self {
+            focus: cx.focus_handle(),
             config: Config::default(),
             store: None,
             page: Page::Folders,
@@ -130,7 +134,7 @@ impl Workspace {
         cx.bind_keys([
             KeyBinding::new("cmd-w", CloseWindow, None),
             KeyBinding::new("cmd-q", QuitApplication, None),
-            KeyBinding::new("escape", Dismiss, None),
+            KeyBinding::new("escape", Dismiss, Some("!PopupMenu")),
         ]);
         let owner = cx.weak_entity();
         let request = move |quit: bool, cx: &mut App| {
@@ -375,8 +379,10 @@ impl Workspace {
         icon: Glyph,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        Button::new(("nav", page as usize))
-            .ghost()
+        let selected =
+            self.page == page || page == Page::Settings && self.page == Page::ToolSettings;
+        ui::choice(("nav", page as usize), selected, cx)
+            .h(px(36.))
             .w_full()
             .accessibility_label(label)
             .child(
@@ -386,11 +392,12 @@ impl Workspace {
                     .child(Icon::new(icon).small())
                     .child(label),
             )
-            .when(self.page == page, |b| {
-                b.bg(cx.theme().sidebar_accent)
-                    .text_color(cx.theme().sidebar_accent_foreground)
-            })
-            .disabled(self.run.active.is_some() || self.run.pending.is_some() || self.preparing)
+            .disabled(
+                self.store.is_none()
+                    || self.run.active.is_some()
+                    || self.run.pending.is_some()
+                    || self.preparing,
+            )
             .on_click(cx.listener(move |s, _, _, cx| {
                 s.page = page;
                 s.tools.review = None;
@@ -450,7 +457,38 @@ impl Workspace {
             Page::Settings => l.settings(),
             Page::History => l.history(),
             Page::Tools => l.tools(),
-            Page::ToolSettings => l.settings(),
+            Page::ToolSettings => l.tool_settings(),
+        };
+        let title = if self.pending.is_some() {
+            l.changes()
+        } else if self.store.is_none() && self.error.is_some() {
+            l.recovery()
+        } else if self.run.result.is_some() {
+            l.results()
+        } else if self.run.active.is_some() || self.run.pending.is_some() {
+            l.cleanup()
+        } else if self.tools.review.is_some() {
+            l.review_title()
+        } else {
+            match &self.editor {
+                Some(forms::Editor::Local { entry, .. }) => {
+                    if entry.directory {
+                        l.folder_settings()
+                    } else {
+                        l.file_settings()
+                    }
+                }
+                Some(forms::Editor::Global(_)) => l.global(),
+                Some(forms::Editor::Manual(_)) => l.manual(),
+                Some(forms::Editor::Group(id, _)) => {
+                    if id.is_some() {
+                        l.group()
+                    } else {
+                        l.new_group()
+                    }
+                }
+                None => title,
+            }
         };
         h_flex()
             .h(px(59.))
@@ -469,8 +507,16 @@ impl Workspace {
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.start_window_move()),
             )
             .when(
+                self.page == Page::History
+                    && !self.run.busy()
+                    && !self.run.history.is_empty()
+                    && self.store.is_some(),
+                |d| d.child(self.clear_history(cx)),
+            )
+            .when(
                 self.page == Page::Folders
                     && self.editor.is_none()
+                    && self.pending.is_none()
                     && self.store.is_some()
                     && !self.run.busy(),
                 |d| {
@@ -497,31 +543,30 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let l = self.text();
+        if window.focused(cx).is_none() {
+            window.focus(&self.focus, cx);
+        }
         let t = cx.theme();
         let mut main = v_flex().flex_1().min_w_0().h_full().child(self.header(cx));
         if let Some(err) = &self.error {
+            let message = if self.store.is_none() {
+                l.damaged().to_string()
+            } else {
+                format!("{} · {}", l.error(), l.describe(err))
+            };
             main = main.child(
-                h_flex()
-                    .px_6()
-                    .py_2()
-                    .gap_2()
-                    .bg(t.muted)
-                    .child(div().flex_1().min_w_0().text_size(px(13.)).child(format!(
-                        "{} · {}",
-                        l.error(),
-                        l.describe(err)
-                    )))
-                    .when(self.store.is_some(), |d| {
-                        d.child(
-                            Button::new("dismiss")
-                                .ghost()
-                                .icon(Icon::new(Glyph::X))
-                                .on_click(cx.listener(|s, _, _, cx| {
+                div().id("errors").max_h(px(92.)).overflow_y_scroll().child(
+                    ui::alert(message, cx)
+                        .items_start()
+                        .when(self.store.is_some(), |d| {
+                            d.child(ui::icon("dismiss", Glyph::X, l.dismiss()).on_click(
+                                cx.listener(|s, _, _, cx| {
                                     s.error = None;
                                     cx.notify()
-                                })),
-                        )
-                    }),
+                                }),
+                            ))
+                        }),
+                ),
             );
         }
         if self.store.is_none() && self.error.is_none() {
@@ -529,20 +574,40 @@ impl Render for Workspace {
         } else if let Some(data) = &self.pending {
             main = main.child(self.changes(data, cx))
         } else if self.store.is_none() {
-            main =
-                main.child(
-                    h_flex()
-                        .p_6()
-                        .gap_2()
-                        .when(self.backup, |d| {
-                            d.child(Button::new("restore").label(l.restore()).on_click(
-                                cx.listener(|s, _, w, cx| {
-                                    s.loaded(Store::location().and_then(Store::recover), w, cx)
-                                }),
-                            ))
-                        })
-                        .child(self.transfer(cx)),
-                )
+            main = main.child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p_5()
+                    .gap_4()
+                    .child(
+                        div()
+                            .id("recovery-details")
+                            .max_h(px(174.))
+                            .overflow_y_scroll()
+                            .child(ui::note(self.error.clone().unwrap_or_default(), cx)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .when(self.backup, |d| {
+                                d.child(
+                                    Button::new("restore")
+                                        .primary()
+                                        .label(l.restore())
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            s.loaded(
+                                                Store::location().and_then(Store::recover),
+                                                w,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                            })
+                            .child(self.transfer(cx)),
+                    ),
+            )
         } else if self.run.busy() {
             main = main.child(self.run_view(window, cx))
         } else if matches!(self.page, Page::Tools | Page::ToolSettings) {
@@ -561,10 +626,13 @@ impl Render for Workspace {
             .bg(t.background)
             .text_color(t.foreground)
             .text_size(px(14.))
+            .track_focus(&self.focus)
             .child(self.sidebar(cx))
             .child(main)
             .on_action(cx.listener(|s, _: &Dismiss, _, cx| {
-                if s.run.closing {
+                if s.error.is_some() && s.store.is_some() {
+                    s.error = None
+                } else if s.run.closing {
                     s.run.closing = false
                 } else if s.run.pending.is_some() {
                     s.run.pending = None

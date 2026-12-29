@@ -24,7 +24,30 @@ gpui_kit::assets::icon_assets!(
         ArrowUpDown,
         Search,
         Pencil,
-        ArrowLeft
+        ChevronDown,
+        Trash,
+        BrushCleaning,
+        Minus,
+        Copy,
+        Monitor,
+        Languages,
+        PanelLeft,
+        ShieldCheck,
+        SlidersHorizontal,
+        ArrowDownToLine,
+        ArrowUpFromLine,
+        RotateCcw,
+        ExternalLink,
+        Info,
+        Terminal,
+        CircleAlert,
+        CircleCheck,
+        Ban,
+        FolderPlus,
+        ListMinus,
+        Eraser,
+        Check,
+        ListFilter,
     ]
 );
 
@@ -68,7 +91,25 @@ pub fn apply(appearance: Appearance, window: &mut Window, cx: &mut App) {
         t.button_primary_active = t.primary_active;
         t.button_primary_foreground = t.primary_foreground;
         t.border = tone(0xdbe4f1, 0x303b4b);
-        t.list_hover = tone(0xf5f8ff, 0x202a39);
+        t.list_hover = tone(0xeff5ff, 0x202f45);
+        t.accent = t.sidebar_accent;
+        t.accent_foreground = t.sidebar_accent_foreground;
+        t.list_active = t.sidebar_accent;
+        t.list_active_border = t.primary;
+        t.button = t.background;
+        t.button_foreground = t.foreground;
+        t.button_hover = t.list_hover;
+        t.button_active = t.sidebar_accent;
+        t.secondary_foreground = t.foreground;
+        t.secondary_active = t.sidebar_accent;
+        t.popover = t.background;
+        t.popover_foreground = t.foreground;
+        t.ring = t.primary;
+        t.input = tone(0xcbd7e7, 0x425068);
+        t.switch = tone(0xabbad0, 0x51617a);
+        t.switch_thumb = t.primary_foreground;
+        t.link = t.sidebar_accent_foreground;
+        t.link_hover = t.primary_hover;
     });
 }
 

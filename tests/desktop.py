@@ -9,6 +9,105 @@ from tempfile import TemporaryDirectory
 import time
 
 
+def driver(app):
+    def send(command):
+        print(command, file=app.stdin, flush=True)
+        reply = json.loads(app.stdout.readline())
+        if not reply["ok"]:
+            raise RuntimeError(reply)
+        return reply
+
+    def until(condition):
+        deadline = time.monotonic() + 10
+        while not condition():
+            if time.monotonic() > deadline:
+                raise TimeoutError(condition)
+            send("wait 50")
+
+    def click(label):
+        until(lambda: any(e["label"] == label and e["visible"] and not e["disabled"]
+                          for e in send("find role:button")["elements"]))
+        send(f'click "label:{label}"')
+
+    return send, until, click
+
+
+def check_escape(binary, root):
+    profile = root / "profile"
+    profile.mkdir()
+    sample = root / "sample"
+    sample.write_text("keep")
+    (profile / "config.toml").write_text(f"""
+version = 1
+preview = false
+permanent = true
+[[entries]]
+id = 1
+name = "Sample"
+path = "{sample}"
+directory = false
+""")
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(profile))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            click("Delete permanently")
+            until(lambda: any(e["label"] == "Cancel" for e in send("find role:button")["elements"]))
+            send("key escape")
+            click("Preview…")
+            until(lambda: len(send("windows")["windows"]) == 2)
+            send('target "DustClean — Preview"')
+            click("Sort by path")
+            send("key escape")
+            assert len(send("windows")["windows"]) == 2
+            send("key escape")
+            until(lambda: len(send("windows")["windows"]) == 1)
+        finally:
+            send("quit")
+    assert sample.read_text() == "keep"
+    print("Escape handling passed")
+
+
+def check_pip_selection(binary, root):
+    profile = root / "profile"
+    mock = profile / "bin"
+    mock.mkdir(parents=True)
+    config = profile / "config.toml"
+    config.write_text('version = 1\n[tools]\nselected = ["pip"]\n[tools.options.pip]\nenabled = true\n')
+    for minor in (13, 14):
+        program = mock / f"python3.{minor}"
+        program.write_text(f"""#!/bin/sh
+case "$*" in
+    --version) echo 'Python 3.{minor}.1';;
+    '-m pip --version') echo pip;;
+    '-m pip cache --help') echo purge;;
+    *) exit 1;;
+esac
+""")
+        program.chmod(0o700)
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(profile))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            click("Tools")
+            click("pip")
+            op = '"label:Interpreter package cache"'
+            send(f"click {op}")
+            assert not send(f"find {op}")["elements"][0]["checked"]
+            click("Settings · pip")
+            click(f"Python 3.14.1 · {mock}/python3.14")
+            click("Done")
+            assert "python3.14" in config.read_text()
+            assert not send(f"find {op}")["elements"][0]["checked"], "pip re-enabled after switching Python"
+        finally:
+            send("quit")
+    print("Python session selection passed")
+
+
 def exercise(binary, root):
     profile = root / "profile"
     mock = profile / "bin"
@@ -63,24 +162,7 @@ esac
                DUSTCLEAN_CONFIG_DIR=str(profile))
     with subprocess.Popen([binary], cwd=root, env=env, text=True,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
-        def send(command):
-            print(command, file=app.stdin, flush=True)
-            reply = json.loads(app.stdout.readline())
-            if not reply["ok"]:
-                raise RuntimeError(reply)
-            return reply
-
-        def until(condition):
-            deadline = time.monotonic() + 10
-            while not condition():
-                if time.monotonic() > deadline:
-                    raise TimeoutError(condition)
-                send("wait 50")
-
-        def click(label):
-            until(lambda: any(e["label"] == label and e["visible"] and not e["disabled"]
-                              for e in send("find role:button")["elements"]))
-            send(f'click "label:{label}"')
+        send, until, click = driver(app)
 
         try:
             click("Preview…")
@@ -99,7 +181,7 @@ esac
             click("Українська")
             click("English")
             click("Tools")
-            click("▸ mise")
+            click("mise")
             click("Preview…")
             click("Clean")
             click("Retry failed items")
@@ -125,5 +207,9 @@ esac
 
 
 if __name__ == "__main__":
+    with TemporaryDirectory(dir="/private/tmp") as path:
+        check_escape(Path(sys.argv[1]).resolve(strict=True), Path(path))
+    with TemporaryDirectory(dir="/private/tmp") as path:
+        check_pip_selection(Path(sys.argv[1]).resolve(strict=True), Path(path))
     with TemporaryDirectory(dir="/private/tmp") as path:
         exercise(Path(sys.argv[1]).resolve(strict=True), Path(path))

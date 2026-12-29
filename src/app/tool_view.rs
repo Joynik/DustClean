@@ -20,20 +20,28 @@ fn command_line(cmd: &Command, l: Text, cx: &App) -> Div {
     let text = cmd.display();
     let key = SharedString::from(format!("copy-{text}"));
     h_flex()
+        .flex_shrink_0()
         .gap_2()
+        .px_3()
+        .py_1()
+        .bg(cx.theme().muted)
+        .rounded_md()
+        .child(
+            Icon::new(Glyph::Terminal)
+                .small()
+                .text_color(cx.theme().muted_foreground),
+        )
         .child(
             div()
-                .flex_1()
                 .min_w_0()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
+                .flex_1()
+                .font_family("Menlo")
+                .text_size(px(12.))
                 .child(text.clone()),
         )
         .child(
-            Button::new(key)
+            ui::icon(key, Glyph::Copy, l.copy())
                 .small()
-                .ghost()
-                .label(l.copy())
                 .on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
                 }),
@@ -84,11 +92,15 @@ impl Workspace {
     ) {
         let mut config = self.config.clone();
         let mut opts = config.tools.get(id);
+        let enabled = opts.enabled;
         change(&mut opts);
+        let default_changed = enabled != opts.enabled;
         config.tools.options.insert(id, opts);
         if self.save(config, cx) {
             self.tools.input = None;
-            self.tools.session.remove(&id);
+            if default_changed {
+                self.tools.session.remove(&id);
+            }
         }
     }
     fn enabled(&self, id: Op) -> bool {
@@ -136,7 +148,47 @@ impl Workspace {
         let key = id as usize;
         let l = self.text();
         let opts = self.config.tools.get(id);
-        let mut body = v_flex().gap_2();
+        let mut body = v_flex().gap_2().flex_shrink_0();
+        if id == Op::Pip
+            && let Some(tool) = tool
+        {
+            let selected = tool.interpreter(&opts.value);
+            body = body
+                .child(ui::note(l.python(), cx))
+                .children(tool.interpreters.iter().enumerate().map(|(index, py)| {
+                    let path = py.path().display().to_string();
+                    let active = selected.is_some_and(|item| item.path() == py.path());
+                    ui::choice(("python", index), active, cx)
+                        .accessibility_label(format!("{} · {}", py.version, path))
+                        .w_full()
+                        .h(px(38.))
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .w_full()
+                                .child(
+                                    div()
+                                        .w(px(16.))
+                                        .when(active, |d| d.child(Icon::new(Glyph::Check).small())),
+                                )
+                                .child(ui::heading(py.version.clone()))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .id(("python-path", index))
+                                        .tooltip(ui::hint(path.clone()))
+                                        .truncate()
+                                        .text_size(px(12.))
+                                        .child(display(py.path())),
+                                ),
+                        )
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.update_options(id, cx, |o| o.value = path.clone())
+                        }))
+                }))
+                .child(ui::info(l.pip_shared(), cx));
+        }
         if op.broad() && tool.is_some_and(|t| t.supports_all(id)) {
             body = body.child(
                 Checkbox::new(("broad", key))
@@ -157,23 +209,26 @@ impl Workspace {
                 Op::Buildx | Op::Mise | Op::Builder => l.last_use(),
                 _ => l.cache_age(),
             };
-            body = body.child(label).child(
+            body = body.child(ui::note(label, cx)).child(
                 h_flex()
                     .flex_wrap()
                     .gap_1()
                     .children([0, 7, 14, 30, 60, 90].map(|days| {
                         let value = (days != 0).then_some(days);
-                        Button::new(SharedString::from(format!("age-{key}-{days}")))
-                            .small()
-                            .label(if days == 0 {
-                                l.any().into()
-                            } else {
-                                days.to_string()
-                            })
-                            .when(opts.days == value, |b| b.primary())
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.update_options(id, cx, |o| o.days = value)
-                            }))
+                        ui::choice(
+                            SharedString::from(format!("age-{key}-{days}")),
+                            opts.days == value,
+                            cx,
+                        )
+                        .small()
+                        .label(if days == 0 {
+                            l.any().into()
+                        } else {
+                            days.to_string()
+                        })
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.update_options(id, cx, |o| o.days = value)
+                        }))
                     }))
                     .child(
                         Button::new(("custom", key))
@@ -204,18 +259,21 @@ impl Workspace {
                 };
                 body = body.child(h_flex().gap_2().flex_wrap().child(title).children(
                     choices.into_iter().map(|v| {
-                        Button::new(SharedString::from(format!("scope-{key}-{v}")))
-                            .small()
-                            .label(v.clone())
-                            .when(opts.value == v, |b| b.primary())
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.update_options(id, cx, |o| {
-                                    o.value = v.clone();
-                                    if v == "classic" {
-                                        o.project = None
-                                    }
-                                })
-                            }))
+                        ui::choice(
+                            SharedString::from(format!("scope-{key}-{v}")),
+                            opts.value == v,
+                            cx,
+                        )
+                        .small()
+                        .label(v.clone())
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.update_options(id, cx, |o| {
+                                o.value = v.clone();
+                                if v == "classic" {
+                                    o.project = None
+                                }
+                            })
+                        }))
                     }),
                 ))
             } else {
@@ -224,14 +282,9 @@ impl Workspace {
                         .gap_2()
                         .child(title)
                         .child(opts.value.clone())
-                        .child(
-                            Button::new(("param", key))
-                                .small()
-                                .label(l.edit())
-                                .on_click(
-                                    cx.listener(move |s, _, w, cx| s.configure(id, false, w, cx)),
-                                ),
-                        ),
+                        .child(ui::icon(("param", key), Glyph::Pencil, l.edit()).on_click(
+                            cx.listener(move |s, _, w, cx| s.configure(id, false, w, cx)),
+                        )),
                 )
             }
         }
@@ -273,7 +326,7 @@ impl Workspace {
                 )
         }
         if op.project(&opts.value) {
-            body = body.child(l.project_note()).child(
+            body = body.child(ui::info(l.project_note(), cx)).child(
                 h_flex()
                     .gap_2()
                     .child(
@@ -301,60 +354,75 @@ impl Workspace {
         let opts = self.config.tools.get(id);
         let command = tool.and_then(|t| tools::compose(t, op, &opts).ok());
         let ready = command.is_some() && tool.is_some_and(Tool::ready);
+        let t = cx.theme();
         let mut body = v_flex()
             .flex_shrink_0()
             .gap_2()
-            .px_4()
+            .pl(px(55.))
+            .pr_5()
             .py_3()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(t.border)
             .child(
                 h_flex()
-                    .gap_2()
-                    .child(
-                        Checkbox::new(("operation", key))
-                            .checked(if settings {
-                                opts.enabled
-                            } else {
-                                self.enabled(id)
-                            })
-                            .disabled(self.preparing || (!settings && !ready))
-                            .on_change(cx.listener(move |s, v, _, cx| {
-                                if settings {
-                                    s.update_options(id, cx, |o| o.enabled = *v)
-                                } else {
+                    .gap_3()
+                    .when(!settings, |d| {
+                        d.child(
+                            Checkbox::new(("operation", key))
+                                .accessibility_label(op.label(l.0))
+                                .checked(self.enabled(id))
+                                .disabled(self.preparing || !ready)
+                                .on_change(cx.listener(move |s, v, _, cx| {
                                     s.tools.session.insert(id, *v);
                                     cx.notify()
-                                }
-                            })),
-                    )
-                    .child(div().min_w_0().flex_1().child(op.label(l.0)))
+                                })),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(op.label(l.0)))
                     .when(settings, |d| {
-                        d.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(if opts.enabled {
-                                    l.default_on()
-                                } else {
-                                    l.default_off()
-                                }),
+                        d.child(ui::note(
+                            if opts.enabled {
+                                l.default_on()
+                            } else {
+                                l.default_off()
+                            },
+                            cx,
+                        ))
+                        .child(
+                            Switch::new(("op-default", key))
+                                .small()
+                                .checked(opts.enabled)
+                                .accessibility_label(op.label(l.0))
+                                .on_change(cx.listener(move |s, v, _, cx| {
+                                    s.update_options(id, cx, |o| o.enabled = *v)
+                                })),
                         )
                     })
                     .when(!settings, |d| {
                         d.child(
-                            Button::new(("run-op", key))
-                                .small()
-                                .label(l.clean())
-                                .disabled(!ready || self.preparing)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    s.prepare_tools(None, Some(id), false, cx)
-                                })),
+                            ui::icon(
+                                ("run-op", key),
+                                Glyph::BrushCleaning,
+                                format!("{} · {}", l.clean(), op.label(l.0)),
+                            )
+                            .disabled(!ready || self.preparing)
+                            .on_click(cx.listener(
+                                move |s, _, _, cx| s.prepare_tools(None, Some(id), false, cx),
+                            )),
                         )
                     }),
             );
-        if settings {
+        if settings
+            && (op.parameter()
+                || op.age()
+                || op.project(&opts.value)
+                || op.broad()
+                || id == Op::Pip)
+        {
             body = body.child(self.controls(op, tool, cx))
+        }
+        if id == Op::Pip && !settings {
+            body = body.child(ui::info(l.pip_shared(), cx));
         }
         if let Some(cmd) = command {
             if op.project(&opts.value) && !settings {
@@ -372,7 +440,11 @@ impl Workspace {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{} {} · {}", op.program, op.args, l.unavailable())),
+                    .child(if id == Op::Pip && !opts.value.is_empty() {
+                        format!("{} · {}", l.python_missing(), opts.value)
+                    } else {
+                        format!("{} {} · {}", op.program, op.args, l.unavailable())
+                    }),
             )
         }
     }
@@ -381,48 +453,94 @@ impl Workspace {
         let tool = self.tools.found.get(name);
         let ready = tool.is_some_and(Tool::ready);
         let expanded = self.tools.expanded.contains(name);
-        let text = if let Some(t) = tool {
-            if ready {
-                t.version.as_str()
+        let t = cx.theme();
+        let python = tool
+            .filter(|_| name == "pip")
+            .and_then(|t| t.interpreter(&self.config.tools.get(Op::Pip).value));
+        let can_run = ready && (name != "pip" || python.is_some());
+        let title = if let Some(program) = tool {
+            if !ready {
+                l.local_only().to_string()
+            } else if name == "pip" {
+                python.map_or_else(|| l.python_missing().into(), |py| py.version.clone())
             } else {
-                l.local_only()
+                program.version.clone()
             }
         } else {
-            l.not_detected()
+            l.not_detected().to_owned()
         };
-        let mut row = v_flex().flex_shrink_0().gap_1().child(
+        let visible = !self.config.tools.hidden.contains(name);
+        let selected = self.config.tools.selected.contains(name);
+        let toggle = || {
+            cx.listener(move |s, v: &bool, _, cx| {
+                let mut c = s.config.clone();
+                let set = if settings {
+                    &mut c.tools.hidden
+                } else {
+                    &mut c.tools.selected
+                };
+                if *v != settings {
+                    set.insert(name.into());
+                } else {
+                    set.remove(name);
+                }
+                s.save(c, cx);
+            })
+        };
+        let mut row = v_flex().flex_shrink_0().child(
             h_flex()
-                .gap_2()
-                .px_3()
+                .min_h(px(59.))
+                .gap_3()
+                .px_5()
                 .py_2()
-                .bg(cx.theme().muted)
-                .child(
-                    Checkbox::new(SharedString::from(format!("tool-{name}")))
-                        .checked(if settings {
-                            !self.config.tools.hidden.contains(name)
-                        } else {
-                            self.config.tools.selected.contains(name)
-                        })
-                        .disabled(self.preparing || (!settings && !ready))
-                        .on_change(cx.listener(move |s, v, _, cx| {
-                            let mut c = s.config.clone();
-                            let set = if settings {
-                                &mut c.tools.hidden
-                            } else {
-                                &mut c.tools.selected
-                            };
-                            if *v != settings {
-                                set.insert(name.into());
-                            } else {
-                                set.remove(name);
-                            }
-                            s.save(c, cx);
-                        })),
-                )
+                .border_b_1()
+                .border_color(t.border)
+                .when(expanded, |d| d.bg(t.list_hover))
+                .when(!expanded, |d| d.hover(|d| d.bg(t.list_hover)))
+                .when(!settings, |d| {
+                    d.child(
+                        Checkbox::new(SharedString::from(format!("tool-{name}")))
+                            .accessibility_label(format!("{} · {name}", l.select_tool()))
+                            .checked(selected)
+                            .disabled(self.preparing || !ready || (!can_run && !selected))
+                            .on_change(toggle()),
+                    )
+                })
                 .child(
                     Button::new(name)
                         .ghost()
-                        .label(format!("{} {name}", if expanded { "▾" } else { "▸" }))
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(40.))
+                        .aria_expanded(expanded)
+                        .accessibility_label(name)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_3()
+                                .child(
+                                    Icon::new(if expanded {
+                                        Glyph::ChevronDown
+                                    } else {
+                                        Glyph::ChevronRight
+                                    })
+                                    .with_size(px(18.))
+                                    .text_color(if expanded {
+                                        t.sidebar_accent_foreground
+                                    } else {
+                                        t.muted_foreground
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px(96.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name),
+                                )
+                                .child(ui::note(title.clone(), cx).min_w_0().flex_1().truncate()),
+                        )
+                        .tooltip(format!("{} · {}", l.expand(), title))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if !s.tools.expanded.remove(name) {
                                 s.tools.expanded.insert(name);
@@ -430,42 +548,36 @@ impl Workspace {
                             cx.notify()
                         })),
                 )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(text.to_owned()),
-                )
                 .when(settings, |d| {
-                    d.child(
-                        div()
-                            .text_xs()
-                            .child(if self.config.tools.hidden.contains(name) {
-                                l.hidden_tool()
-                            } else {
-                                l.visible()
-                            }),
+                    d.child(ui::note(
+                        if visible {
+                            l.visible()
+                        } else {
+                            l.hidden_tool()
+                        },
+                        cx,
+                    ))
+                    .child(
+                        Switch::new(SharedString::from(format!("visibility-{name}")))
+                            .accessibility_label(format!("{} · {name}", l.visible()))
+                            .checked(visible)
+                            .on_change(toggle()),
                     )
                 })
                 .when(!settings, |d| {
                     d.child(
-                        Button::new(SharedString::from(format!("gear-{name}")))
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(Glyph::Settings))
-                            .disabled(self.preparing)
-                            .tooltip(format!("{} · {}", l.settings(), name))
-                            .on_click(
-                                cx.listener(move |s, _, _, cx| s.tool_settings(Some(name), cx)),
-                            ),
+                        ui::icon(
+                            SharedString::from(format!("gear-{name}")),
+                            Glyph::Settings,
+                            format!("{} · {name}", l.settings()),
+                        )
+                        .disabled(self.preparing)
+                        .on_click(cx.listener(move |s, _, _, cx| s.tool_settings(Some(name), cx))),
                     )
                     .child(
                         Button::new(SharedString::from(format!("clean-{name}")))
                             .label(l.clean())
-                            .disabled(!ready || self.preparing)
+                            .disabled(!can_run || self.preparing || self.tools.detecting)
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.prepare_tools(Some(name), None, false, cx)
                             })),
@@ -474,7 +586,7 @@ impl Workspace {
         );
         if name == "Docker" && !ready && self.tools.desktop {
             row = row.child(
-                h_flex().child(
+                h_flex().px_5().py_2().child(
                     Button::new("start-docker")
                         .label(l.start_docker())
                         .on_click(|_, _, cx| cx.open_url("file:///Applications/Docker.app")),
@@ -518,12 +630,27 @@ impl Workspace {
             .child(
                 h_flex()
                     .gap_2()
-                    .p_4()
-                    .child(div().min_w_0().flex_1().text_sm().child(l.tool_note()))
+                    .px_5()
+                    .py_3()
+                    .bg(cx.theme().muted)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        ui::info(
+                            if settings {
+                                l.tool_hint()
+                            } else {
+                                l.tool_note()
+                            },
+                            cx,
+                        )
+                        .flex_1()
+                        .flex_shrink_1()
+                        .min_w_0(),
+                    )
                     .when(busy, |d| d.child(Spinner::new()))
                     .child(
-                        Button::new("detect")
-                            .label(l.rescan())
+                        ui::icon("detect", Glyph::RefreshCw, l.rescan())
                             .disabled(busy)
                             .on_click(cx.listener(|s, _, _, cx| s.detect(cx))),
                     ),
@@ -534,9 +661,8 @@ impl Workspace {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap_1()
                     .when(names.is_empty() && !busy, |d| {
-                        d.child(div().p_5().child(l.not_detected()))
+                        d.child(ui::empty(Glyph::Wrench, l.not_detected(), cx))
                     })
                     .children(
                         names
@@ -545,24 +671,23 @@ impl Workspace {
                     ),
             )
             .child(
-                h_flex()
-                    .p_4()
-                    .gap_2()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
+                ui::footer(cx)
+                    .justify_end()
                     .when(settings, |d| {
-                        d.child(Button::new("back").label(l.done()).on_click(cx.listener(
-                            |s, _, _, cx| {
+                        d.child(Button::new("back").primary().label(l.done()).on_click(
+                            cx.listener(|s, _, _, cx| {
                                 s.page = Page::Tools;
                                 cx.notify()
-                            },
-                        )))
+                            }),
+                        ))
                     })
                     .when(!settings, |d| {
                         d.child(self.preview_toggle(cx))
                             .child(div().flex_1())
                             .child(
                                 Button::new("inspect")
+                                    .ghost()
+                                    .icon(Icon::new(Glyph::Eye))
                                     .label(l.preview())
                                     .disabled(busy)
                                     .on_click(cx.listener(|s, _, _, cx| {
@@ -613,11 +738,12 @@ impl Workspace {
             match tools::compose(program, op, &self.config.tools.get(op.id)) {
                 Ok(cmd) => cmds.push(cmd),
                 Err(_) => {
-                    self.error = Some(format!(
-                        "{} · {}",
-                        op.label(self.config.language),
+                    let message = if op.id == Op::Pip {
+                        self.text().python_missing()
+                    } else {
                         self.text().unavailable()
-                    ));
+                    };
+                    self.error = Some(format!("{} · {message}", op.label(self.config.language)));
                     cx.notify();
                     return;
                 }
@@ -699,69 +825,86 @@ impl Workspace {
         v_flex()
             .flex_1()
             .min_h_0()
-            .p_4()
-            .gap_3()
-            .child(l.tool_note())
-            .child(l.estimate())
-            .when(review.inspection.is_empty(), |d| d.child(l.unknown_size()))
-            .when(review.volumes && count == 0, |d| d.child(l.no_volumes()))
-            .when(count > 0, |d| {
-                d.child(
-                    Checkbox::new("select-all-volumes")
-                        .checked(self.tools.volumes.len() == count)
-                        .label(l.select_all())
-                        .on_change(cx.listener(|s, v, _, cx| {
-                            s.tools.volumes.clear();
-                            if *v && let Some(r) = &s.tools.review {
-                                s.tools.volumes.extend(
-                                    r.commands
-                                        .iter()
-                                        .filter_map(Command::volume)
-                                        .map(str::to_owned),
-                                )
-                            }
-                            cx.notify()
-                        })),
-                )
-            })
             .child(
                 v_flex()
-                    .id("review-commands")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
+                    .flex_shrink_0()
                     .gap_2()
-                    .children(review.commands.iter().map(|cmd| {
-                        let mut row = v_flex().flex_shrink_0().gap_1();
-                        if let Some(v) = cmd.volume() {
-                            let name = v.to_owned();
-                            row = row.child(
-                                Checkbox::new(SharedString::from(format!("volume-{name}")))
-                                    .label(name.clone())
-                                    .checked(self.tools.volumes.contains(&name))
-                                    .on_change(cx.listener(move |s, v, _, cx| {
-                                        if *v {
-                                            s.tools.volumes.insert(name.clone());
-                                        } else {
-                                            s.tools.volumes.remove(&name);
-                                        }
-                                        cx.notify()
-                                    })),
-                            )
-                        }
-                        if cmd.cwd() != Path::new("/") {
-                            row = row
-                                .child(l.project_note())
-                                .child(cmd.cwd().display().to_string())
-                        }
-                        row.child(command_line(cmd, l, cx))
-                    }))
-                    .child(div().text_sm().child(review.inspection.clone())),
+                    .px_5()
+                    .py_3()
+                    .bg(cx.theme().muted)
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(ui::info(l.tool_note(), cx))
+                    .child(ui::note(l.estimate(), cx)),
             )
             .child(
-                h_flex()
-                    .justify_end()
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
                     .gap_2()
+                    .p_5()
+                    .when(review.inspection.is_empty(), |d| d.child(l.unknown_size()))
+                    .when(review.volumes && count == 0, |d| d.child(l.no_volumes()))
+                    .when(count > 0, |d| {
+                        d.child(
+                            Checkbox::new("select-all-volumes")
+                                .checked(self.tools.volumes.len() == count)
+                                .label(l.select_all())
+                                .on_change(cx.listener(|s, v, _, cx| {
+                                    s.tools.volumes.clear();
+                                    if *v && let Some(r) = &s.tools.review {
+                                        s.tools.volumes.extend(
+                                            r.commands
+                                                .iter()
+                                                .filter_map(Command::volume)
+                                                .map(str::to_owned),
+                                        )
+                                    }
+                                    cx.notify()
+                                })),
+                        )
+                    })
+                    .child(
+                        v_flex()
+                            .id("review-commands")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .gap_2()
+                            .children(review.commands.iter().map(|cmd| {
+                                let mut row = v_flex().flex_shrink_0().gap_1();
+                                if let Some(v) = cmd.volume() {
+                                    let name = v.to_owned();
+                                    row = row.child(
+                                        Checkbox::new(SharedString::from(format!("volume-{name}")))
+                                            .label(name.clone())
+                                            .checked(self.tools.volumes.contains(&name))
+                                            .on_change(cx.listener(move |s, v, _, cx| {
+                                                if *v {
+                                                    s.tools.volumes.insert(name.clone());
+                                                } else {
+                                                    s.tools.volumes.remove(&name);
+                                                }
+                                                cx.notify()
+                                            })),
+                                    )
+                                }
+                                if cmd.cwd() != Path::new("/") {
+                                    row = row
+                                        .child(l.project_note())
+                                        .child(cmd.cwd().display().to_string())
+                                }
+                                row.child(command_line(cmd, l, cx))
+                            }))
+                            .when(!review.inspection.is_empty(), |d| {
+                                d.child(ui::heading(l.inspect()).mt_3())
+                                    .child(ui::output(review.inspection.clone(), cx))
+                            }),
+                    ),
+            )
+            .child(
+                ui::footer(cx)
+                    .justify_end()
                     .child(
                         Button::new("cancel")
                             .label(l.cancel())
