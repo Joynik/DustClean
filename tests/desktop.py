@@ -243,6 +243,50 @@ def check_tool_controls(binary, root):
     print("Tool selection and pending input passed")
 
 
+def check_incremental_add(binary, root):
+    profile = root / "profile"
+    profile.mkdir()
+    first = root / "First"
+    first.mkdir()
+    (first / "sample").write_text("old")
+    (root / "Second").mkdir()
+    (profile / "config.toml").write_text(f"""
+version = 1
+[[entries]]
+id = 1
+name = "First"
+path = "{first}"
+directory = true
+""")
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1016x700",
+               DUSTCLEAN_CONFIG_DIR=str(profile), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+
+        def ready(name):
+            rows = send(f'find "label:Folder or file · {name}"')["elements"]
+            return rows and not rows[0]["disabled"]
+
+        try:
+            until(lambda: ready("First"))
+            # A second inventory of First would now mark it as missing.
+            first.rename(root / "Moved")
+            send("click id:add-options")
+            send('click "label:Enter path…"')
+            send("wait 300")
+            send("type ~/Second")
+            send("key enter")
+            until(lambda: ready("Second"))
+            until(lambda: not send("find id:rescan")["elements"][0]["disabled"])
+            assert ready("First"), "Adding Second rescanned First"
+            send("click id:rescan")
+            until(lambda: not ready("First") and ready("Second"))
+        finally:
+            send("quit")
+    print("Incremental folder scan and manual refresh passed")
+
+
 def check_folders(binary, root):
     import tomllib
 
@@ -457,7 +501,7 @@ esac
 
 if __name__ == "__main__":
     for check in (check_tool_controls, check_reset_during_detection, check_progressive_tools,
-                  check_navigation, check_gradle, check_folders):
+                  check_navigation, check_gradle, check_folders, check_incremental_add):
         with TemporaryDirectory(dir="/private/tmp") as path:
             check(Path(sys.argv[1]).resolve(strict=True), Path(path))
     with TemporaryDirectory(dir="/private/tmp") as path:

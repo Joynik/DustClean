@@ -2,6 +2,7 @@ actions!(dustclean, [CloseWindow, QuitApplication, Dismiss]);
 mod folder_dialog;
 mod forms;
 mod groups;
+mod inventory;
 mod preferences;
 mod reorder;
 mod runs;
@@ -90,8 +91,7 @@ pub struct Workspace {
     page: Page,
     status: HashMap<u64, Result<Inventory>>,
     drives: HashMap<u64, String>,
-    scanning: bool,
-    generation: u64,
+    scans: inventory::Scans,
     error: Option<String>,
     editor: Option<forms::Editor>,
     preparing: bool,
@@ -116,8 +116,7 @@ impl Workspace {
             page: Page::Folders,
             status: HashMap::new(),
             drives: HashMap::new(),
-            scanning: false,
-            generation: 0,
+            scans: Default::default(),
             error: None,
             editor: None,
             preparing: false,
@@ -238,6 +237,11 @@ impl Workspace {
             cx.notify();
             return false;
         }
+        self.apply_saved(config, cx);
+        true
+    }
+
+    fn apply_saved(&mut self, config: Config, cx: &mut Context<Self>) {
         self.error = None;
         if config.entries != self.config.entries
             || config.exclusions != self.config.exclusions
@@ -251,70 +255,6 @@ impl Workspace {
         }
         self.config = config;
         cx.notify();
-        true
-    }
-
-    fn rescan(&mut self, cx: &mut Context<Self>) {
-        let Some(store) = &self.store else { return };
-        self.generation += 1;
-        let revision = self.generation;
-        let dir = store.dir.clone();
-        let config = self.config.clone();
-        self.stale.clear();
-        self.drives.clear();
-        self.status.clear();
-        self.scanning = !config.entries.is_empty();
-        cx.notify();
-        cx.spawn(async move |this, cx| {
-            let scans = cx
-                .background_spawn(async move {
-                    let mut found = HashMap::new();
-                    let mut seen = HashMap::new();
-                    let mut volumes = HashMap::new();
-                    for e in &config.entries {
-                        let result = inspect(&e.path).and_then(|(_, key)| {
-                            if let Some(other) = seen.insert(key, &e.name) {
-                                anyhow::bail!("Duplicate of {other}")
-                            }
-                            if let Ok(v) = Mac.volume(&e.path) {
-                                volumes.insert(e.id, v);
-                            }
-                            scan(e, &config.exclusions, &dir, false)
-                        });
-                        found.insert(e.id, result);
-                    }
-                    (found, volumes)
-                })
-                .await;
-            this.update(cx, |s, cx| {
-                if s.generation == revision {
-                    let (found, volumes) = scans;
-                    s.drives = volumes
-                        .iter()
-                        .filter(|(_, v)| v.external)
-                        .map(|(id, v)| (*id, v.name.clone()))
-                        .collect();
-                    if s.config
-                        .entries
-                        .iter()
-                        .any(|e| e.volume.is_none() && volumes.contains_key(&e.id))
-                    {
-                        let mut c = s.config.clone();
-                        for e in &mut c.entries {
-                            if let Some(v) = volumes.get(&e.id) {
-                                e.volume.get_or_insert_with(|| v.uuid.clone());
-                            }
-                        }
-                        s.save(c, cx);
-                    }
-                    s.status = found;
-                    s.scanning = false;
-                    cx.notify()
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     fn totals(&self) -> (Totals, HashMap<u64, Totals>) {
@@ -338,37 +278,6 @@ impl Workspace {
             }
         }
         self.save(config, cx);
-    }
-
-    fn add(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(store) = &self.store else { return };
-        let mut config = self.config.clone();
-        let result = (|| -> Result<()> {
-            for path in paths {
-                let id = config
-                    .entries
-                    .iter()
-                    .map(|e| e.id)
-                    .max()
-                    .unwrap_or_default()
-                    .checked_add(1)
-                    .ok_or_else(|| anyhow::anyhow!("No more entry IDs"))?;
-                let mut e = Entry::new(id, path, &store.dir)?;
-                e.volume = Mac.volume(&e.path).ok().map(|v| v.uuid);
-                config.insert_entry(e)?;
-            }
-            config.validate(&store.dir)
-        })();
-        if let Err(err) = result {
-            self.error = Some(format!("{err:#}"));
-            cx.notify();
-            return;
-        }
-        if self.save(config, cx) {
-            self.editor = None;
-            self.page = Page::Folders;
-            self.rescan(cx)
-        }
     }
 
     fn pick(&self, cx: &mut Context<Self>) {

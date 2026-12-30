@@ -17,6 +17,9 @@ impl Workspace {
                 Button::new(id)
                     .primary()
                     .icon(Icon::new(Glyph::Plus))
+                    .when(self.scans.adding(), |b| {
+                        b.icon(gpui_kit::component::spinner::Spinner::new())
+                    })
                     .label(l.add())
                     .on_click(cx.listener(|s, _, _, cx| s.pick(cx))),
             )
@@ -70,7 +73,7 @@ impl Workspace {
             })))
             .child(
                 ui::icon("rescan", Glyph::RefreshCw, l.rescan())
-                    .disabled(self.scanning || self.config.entries.is_empty())
+                    .disabled(self.scans.busy() || self.config.entries.is_empty())
                     .on_click(cx.listener(|s, _, _, cx| s.rescan(cx))),
             )
             .child(div().h(px(22.)).w(px(1.)).bg(cx.theme().border))

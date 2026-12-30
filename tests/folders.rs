@@ -250,3 +250,34 @@ fn protected_system_parents_do_not_depend_on_profile_location() {
         .is_err()
     );
 }
+
+#[test]
+fn duplicate_inside_a_batch_leaves_the_list_unchanged() {
+    let (_tmp, root, dir) = setup();
+    fs::write(root.join("file"), "sample").unwrap();
+    fs::hard_link(root.join("file"), root.join("alias")).unwrap();
+    let mut config = Config::default();
+    let batch = vec![
+        Entry::new(1, root.join("file"), &dir).unwrap(),
+        Entry::new(2, root.join("alias"), &dir).unwrap(),
+    ];
+    assert!(config.insert_entries(batch).is_err());
+    assert!(config.entries.is_empty());
+}
+
+#[test]
+fn prepared_add_cannot_overwrite_a_later_save() {
+    let (_tmp, root, dir) = setup();
+    let (mut store, mut config) = Store::open(dir.clone()).unwrap();
+    store.save(&config).unwrap();
+    let mut add = config.clone();
+    add.insert_entry(Entry::new(1, root, &dir).unwrap())
+        .unwrap();
+    let prepared = store.prepare_save(&add).unwrap();
+    assert_eq!(Store::open(dir.clone()).unwrap().1, config);
+    config.language = Language::Ru;
+    store.save(&config).unwrap();
+    assert!(store.commit(prepared).is_err());
+    assert_eq!(Store::open(dir.clone()).unwrap().1, config);
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+}

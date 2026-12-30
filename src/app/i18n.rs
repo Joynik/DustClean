@@ -186,6 +186,7 @@ messages! {
     configure:"Configure","Настроить","Налаштувати";
     choose_project:"Choose a trusted project in tool settings.","Выберите доверенный проект в настройках инструмента.","Виберіть довірений проєкт у налаштуваннях інструмента.";
     add_method:"How to add","Способ добавления","Спосіб додавання";
+    add_cancelled:"Could not add items during cleanup or settings import. Try again when it finishes.","Во время очистки или импорта настроек добавить объекты не удалось. Повторите после завершения.","Не вдалося додати об’єкти під час очищення або імпорту налаштувань. Повторіть спробу після завершення.";
     finder:"Choose in Finder…","Выбрать в Finder…","Вибрати у Finder…";
     drop_here:"Drag a folder here","Перетащите сюда папку","Перетягніть сюди папку";
     drag_hint:"Select manual order to drag folders","Для переноса выберите ручной порядок","Для переміщення виберіть власний порядок";

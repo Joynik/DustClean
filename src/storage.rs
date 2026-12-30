@@ -75,15 +75,23 @@ impl Default for Config {
 
 impl Config {
     pub fn insert_entry(&mut self, e: Entry) -> Result<()> {
-        let identity = inspect(&e.path)?.1;
+        self.insert_entries(vec![e])
+    }
+
+    pub fn insert_entries(&mut self, entries: Vec<Entry>) -> Result<()> {
+        // Check root identities once per batch without walking their contents.
+        let mut seen = std::collections::HashMap::new();
         for old in &self.entries {
-            anyhow::ensure!(
-                !inspect(&old.path).is_ok_and(|(_, other)| other == identity),
-                "Duplicate of {}",
-                old.name
-            );
+            if let Ok((_, identity)) = inspect(&old.path) {
+                seen.entry(identity).or_insert(&old.name);
+            }
         }
-        self.entries.push(e);
+        for e in &entries {
+            if let Some(other) = seen.insert(inspect(&e.path)?.1, &e.name) {
+                anyhow::bail!("Duplicate of {other}");
+            }
+        }
+        self.entries.extend(entries);
         Ok(())
     }
 
@@ -140,6 +148,7 @@ impl Revision {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub struct Store {
     pub dir: PathBuf,
     previous: Option<String>,
@@ -156,12 +165,24 @@ pub(crate) fn read(path: &Path) -> Result<Option<String>> {
     }
 }
 
-pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
+fn stage(path: &Path, text: &str) -> Result<NamedTempFile> {
     let mut tmp = NamedTempFile::new_in(path.parent().context("Missing parent")?)?;
     tmp.write_all(text.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
+    Ok(tmp)
+}
+
+pub(crate) fn write(path: &Path, text: &str) -> Result<()> {
+    stage(path, text)?.persist(path)?;
     Ok(())
+}
+
+/// The worker can flush both files without changing the live configuration.
+pub struct PreparedSave {
+    base: Store,
+    raw: String,
+    config: Option<NamedTempFile>,
+    backup: Option<NamedTempFile>,
 }
 
 impl Store {
@@ -291,6 +312,10 @@ impl Store {
     }
 
     pub fn save(&mut self, data: &Config) -> Result<()> {
+        self.commit(self.prepare_save(data)?)
+    }
+
+    pub fn prepare_save(&self, data: &Config) -> Result<PreparedSave> {
         use std::os::unix::fs::DirBuilderExt;
         data.validate(&self.dir)?;
         let raw = toml::to_string_pretty(data)?;
@@ -299,20 +324,34 @@ impl Store {
             .recursive(true)
             .create(&self.dir)?;
         let path = self.dir.join("config.toml");
+        let changed = self.previous.as_ref() != Some(&raw);
+        let config = changed.then(|| stage(&path, &raw)).transpose()?;
+        let backup = self
+            .previous
+            .as_ref()
+            .filter(|_| changed)
+            .map(|old| stage(&path, old))
+            .transpose()?;
+        Ok(PreparedSave {
+            base: self.clone(),
+            raw,
+            config,
+            backup,
+        })
+    }
+
+    pub fn commit(&mut self, save: PreparedSave) -> Result<()> {
         let lock = fs::File::open(&self.dir)?;
         lock.try_lock()?;
-        ensure!(
-            read(&path)? == self.previous,
-            "Settings changed on disk. Reopen DustClean."
-        );
-        if let Some(old) = &self.previous {
-            if old == &raw {
-                return Ok(());
-            }
-            write(&self.dir.join("config.toml.bak"), old)?;
+        ensure!(*self == save.base, "Settings changed while saving");
+        self.unchanged()?;
+        if let Some(backup) = save.backup {
+            backup.persist(self.dir.join("config.toml.bak"))?;
         }
-        write(&path, &raw)?;
-        self.previous = Some(raw);
+        if let Some(config) = save.config {
+            config.persist(self.dir.join("config.toml"))?;
+            self.previous = Some(save.raw);
+        }
         Ok(())
     }
 }

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+## 0.3.1 — 2026-12-30
+
+### Fixed
+
+- Adding folders or files now counts only the new items in the background. Existing rows keep their
+  sizes and stay available while the new rows show progress.
+
 ## 0.3.0 — 2026-12-29
 
 ### Changed

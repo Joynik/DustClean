@@ -89,7 +89,7 @@ impl Workspace {
                         div()
                             .text_size(px(13.))
                             .text_color(t.muted_foreground)
-                            .child(if self.scanning {
+                            .child(if self.scans.busy() && n.available == 0 {
                                 l.scanning().to_owned()
                             } else {
                                 format!("{} {}", bytes(total), l.total())
@@ -220,7 +220,7 @@ impl Workspace {
                                 let mut c = s.config.clone();
                                 c.entries.retain(|e| e.id != id);
                                 if s.save(c, cx) {
-                                    s.status.remove(&id);
+                                    s.forget_entry(id);
                                 }
                             })
                             .ok();
@@ -244,6 +244,7 @@ impl Workspace {
         let valid = i.is_some();
         let note = match data {
             _ if self.stale.contains(&id) => l.pending(),
+            None => l.scanning(),
             Some(Err(_)) => l.missing(),
             Some(Ok(i)) if i.incomplete > 0 => l.partial(),
             _ => "",
@@ -319,7 +320,7 @@ impl Workspace {
                             .min_w_0()
                             .gap_3()
                             .when(compact, |d| d.gap_1p5())
-                            .when(!valid, |d| d.opacity(0.55))
+                            .when(matches!(data, Some(Err(_))), |d| d.opacity(0.55))
                             .child(
                                 h_flex()
                                     .w(px(30.))

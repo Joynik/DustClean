@@ -311,6 +311,7 @@ impl Workspace {
                                         )
                                     } else if s.save(c, cx) {
                                         s.tools.reset_preferences();
+                                        s.scans.cancel_additions();
                                         s.revision += 1;
                                         s.rescan(cx);
                                         style::apply(s.config.appearance, w, cx)
