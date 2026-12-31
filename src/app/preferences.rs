@@ -305,7 +305,9 @@ impl Workspace {
                                 if let Some(c) = s.pending.take() {
                                     if s.store.is_none() {
                                         s.loaded(
-                                            Store::location().and_then(|dir| Store::repair(dir, c)),
+                                            Store::location()
+                                                .and_then(|dir| Store::repair(dir, c))
+                                                .map(Profile::from),
                                             w,
                                             cx,
                                         )

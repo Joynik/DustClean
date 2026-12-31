@@ -1,8 +1,20 @@
 use crate::storage::{read, write};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{fs, os::unix::fs::DirBuilderExt, path::Path};
+use std::{collections::BTreeMap, fs, os::unix::fs::DirBuilderExt, path::Path};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Skip {
+    Changed,
+    Missing,
+    NotEmpty,
+    Drive,
+    Settings,
+    Scan,
+    Legacy,
+}
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Summary {
@@ -15,6 +27,8 @@ pub struct Summary {
     pub skipped: usize,
     pub failed: usize,
     pub errors: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skips: BTreeMap<Skip, Vec<String>>,
     pub moved: u64,
     pub deleted: u64,
     pub trash_count: usize,
@@ -35,6 +49,32 @@ impl Summary {
             ..Self::default()
         }
     }
+    pub(crate) fn skip(&mut self, reason: Skip, path: &Path) {
+        self.skipped += 1;
+        self.skips
+            .entry(reason)
+            .or_default()
+            .push(path.display().to_string());
+    }
+
+    // Before structured groups, only the first 100 messages were retained.
+    fn group_legacy(&mut self) {
+        if self.tools || self.skipped == 0 || !self.skips.is_empty() {
+            return;
+        }
+        self.errors.retain(|msg| {
+            if msg.starts_with('/') && !msg.contains(" — ") {
+                self.skips
+                    .entry(Skip::Legacy)
+                    .or_default()
+                    .push(msg.clone());
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub fn error(&mut self, msg: String) {
         if self.errors.len() < 100 {
             self.errors.push(msg)
@@ -47,6 +87,9 @@ pub fn load(dir: &Path) -> Result<Vec<Summary>> {
         .transpose()?
         .unwrap_or_default();
     rows.truncate(10);
+    for row in &mut rows {
+        row.group_legacy();
+    }
     Ok(rows)
 }
 pub fn record(dir: &Path, summary: Option<&Summary>) -> Result<Vec<Summary>> {

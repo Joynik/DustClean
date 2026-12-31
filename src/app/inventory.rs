@@ -118,15 +118,27 @@ impl Workspace {
         self.scans.pending.remove(&id);
         self.status.remove(&id);
         self.drives.remove(&id);
-        self.stale.remove(&id);
     }
 
     pub(super) fn rescan(&mut self, cx: &mut Context<Self>) {
         self.scans.pending.clear();
-        self.stale.clear();
         self.drives.clear();
         self.status.clear();
         self.scan_entries(self.config.entries.clone(), cx);
+    }
+
+    pub(super) fn refresh_cleaned(&mut self, ids: &HashSet<u64>, cx: &mut Context<Self>) {
+        let entries = self
+            .config
+            .entries
+            .iter()
+            .filter(|entry| ids.contains(&entry.id))
+            .cloned()
+            .collect();
+        for &id in ids {
+            self.forget_entry(id);
+        }
+        self.scan_entries(entries, cx);
     }
 
     fn scan_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {

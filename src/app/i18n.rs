@@ -87,7 +87,6 @@ messages! {
     deleted:"Deleted","Удалено","Видалено";
     clear:"Clear history","Очистить историю","Очистити історію";
     permission:"Open privacy settings…","Открыть настройки конфиденциальности…","Відкрити параметри приватності…";
-    pending:"Rescan to update sizes","Пересчитайте размеры","Перерахуйте розміри";
     group:"Group","Группа","Група";
     new_group:"New group","Создать группу","Створити групу";
     ungroup:"No group","Без группы","Без групи";
@@ -145,9 +144,17 @@ messages! {
     invalid:"Check the path, name and rules.","Проверьте путь, название и правила.","Перевірте шлях, назву та правила.";
     damaged:"Cannot load settings. Restore a backup or import valid settings.","Не удалось загрузить настройки. Восстановите копию или импортируйте настройки.","Не вдалося завантажити налаштування. Відновіть копію або імпортуйте налаштування.";
     invalid_rule:"Invalid rule","Некорректное правило","Некоректне правило";
+    include_new:"Cleanup also includes new files that match your rules.","Очистка затронет и новые файлы, подходящие под ваши правила.","Очищення також охопить нові файли, що відповідають вашим правилам.";
+    changed_item:"File or folder changed","Файл или папка изменились","Файл або папка змінилися";
+    unavailable_item:"File or folder unavailable","Файл или папка недоступны","Файл або папка недоступні";
+    not_empty:"Folder is not empty","Папка не пуста","Папка не порожня";
+    scan_skip:"Could not inspect item","Не удалось проверить объект","Не вдалося перевірити об’єкт";
+    settings_skip:"Cleanup settings changed","Настройки очистки изменились","Параметри очищення змінилися";
+    saved_paths:"Only some paths were saved for this run.","Для этой очистки сохранилась только часть путей.","Для цього очищення збереглася лише частина шляхів.";
     blocked:"The item changed or is unavailable","Объект изменился или недоступен","Об’єкт змінився або недоступний";
     access:"Allow folder access…","Предоставить доступ к папке…","Надати доступ до папки…";
     access_hint:"Choose the original parent folder to retry these items.","Для повтора выберите исходную родительскую папку.","Для повтору виберіть початкову батьківську папку.";
+    privacy_hint:"Check folder access or macOS privacy settings before retrying.","Проверьте доступ к папке или настройки конфиденциальности macOS.","Перевірте доступ до папки або параметри приватності macOS.";
     default_on:"Selected by default","Выбрано по умолчанию","Вибрано типово";
     default_off:"Off by default","По умолчанию выключено","Типово вимкнено";
     hidden_tool:"Hidden","Скрыто","Приховано";
@@ -156,6 +163,11 @@ messages! {
     trusted:"Choose trusted projects again after import.","После импорта заново выберите доверенные проекты.","Після імпорту знову виберіть довірені проєкти.";
     unknown_size:"Size unknown","Размер неизвестен","Розмір невідомий";
     review_title:"Preview","Просмотр","Перегляд";
+    allow_once:"Allow for this cleanup…","Разрешить на эту очистку…","Дозволити на це очищення…";
+    skip_admin:"Continue without admin access","Продолжить без прав","Продовжити без прав";
+    admin_hint:"Retry this item with administrator access? The same approval applies to other selected items that need it during this cleanup. The destination stays the same.","Повторить с правами администратора? Разрешение действует только для выбранных объектов до конца этой очистки. Способ удаления не изменится.","Повторити з правами адміністратора? Дозвіл діє лише для вибраних об’єктів до кінця цього очищення. Спосіб видалення не зміниться.";
+    auth_unavailable:"Authorization was cancelled or unavailable. Cleanup continued without admin access.","Разрешение отменено или недоступно. Очистка продолжилась без прав администратора.","Дозвіл скасовано або він недоступний. Очищення продовжилося без прав адміністратора.";
+    admin_prompt:"DustClean needs permission to move selected items for this cleanup.","DustClean запрашивает разрешение переместить выбранные объекты для этой очистки.","DustClean запитує дозвіл перемістити вибрані об’єкти для цього очищення.";
     denied:"Access denied","Нет доступа","Немає доступу";
     general:"General","Основные","Загальні";
     destination:"Destination","Куда удалять","Куди видаляти";
@@ -201,6 +213,9 @@ messages! {
 }
 impl Text {
     pub fn describe(self, message: &str) -> String {
+        if message.starts_with("Authorization ") {
+            return self.auth_unavailable().into();
+        }
         if self.0 == Language::En {
             return message.into();
         }

@@ -84,6 +84,23 @@ impl Totals {
     }
 }
 
+struct Profile {
+    store: Store,
+    config: Config,
+    history: Result<Vec<Summary>>,
+}
+
+impl From<(Store, Config)> for Profile {
+    fn from((store, config): (Store, Config)) -> Self {
+        let history = history::load(&store.dir);
+        Self {
+            store,
+            config,
+            history,
+        }
+    }
+}
+
 pub struct Workspace {
     focus: FocusHandle,
     config: Config,
@@ -103,7 +120,6 @@ pub struct Workspace {
     drag: Option<reorder::Drag>,
     pending: Option<Config>,
     backup: bool,
-    stale: HashSet<u64>,
     tools: tool_view::State,
 }
 
@@ -128,12 +144,13 @@ impl Workspace {
             drag: None,
             pending: None,
             backup: false,
-            stale: HashSet::new(),
             tools: Default::default(),
         };
         cx.spawn_in(window, async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { Store::location().and_then(Store::open) })
+                .background_spawn(async move {
+                    Store::location().and_then(Store::open).map(Profile::from)
+                })
                 .await;
             this.update_in(cx, |s, w, cx| s.loaded(loaded, w, cx)).ok();
         })
@@ -200,12 +217,16 @@ impl Workspace {
         true
     }
 
-    fn loaded(&mut self, result: Result<(Store, Config)>, w: &mut Window, cx: &mut Context<Self>) {
+    fn loaded(&mut self, result: Result<Profile>, w: &mut Window, cx: &mut Context<Self>) {
         match result {
-            Ok((store, config)) => {
+            Ok(Profile {
+                store,
+                config,
+                history,
+            }) => {
                 self.config = config;
                 self.error = None;
-                match history::load(&store.dir) {
+                match history {
                     Ok(rows) => self.run.history = rows,
                     Err(e) => self.error = Some(e.to_string()),
                 }
@@ -518,7 +539,9 @@ impl Render for Workspace {
                                         .label(l.restore())
                                         .on_click(cx.listener(|s, _, w, cx| {
                                             s.loaded(
-                                                Store::location().and_then(Store::recover),
+                                                Store::location()
+                                                    .and_then(Store::recover)
+                                                    .map(Profile::from),
                                                 w,
                                                 cx,
                                             )

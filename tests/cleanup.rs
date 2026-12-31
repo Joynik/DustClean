@@ -347,3 +347,247 @@ fn stage_cleanup_warning_does_not_retry_a_trashed_file() {
     let stage = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
     assert_eq!(fs::read_to_string(stage.join("late")).unwrap(), "preserve");
 }
+
+#[test]
+fn removes_all_selected_hard_links_in_one_run_but_keeps_other_names() {
+    for permanent in [true, false] {
+        let (_tmp, root, dir) = setup();
+        let trash = dir.with_file_name("trash");
+        fs::create_dir(&trash).unwrap();
+        let fake = Fake {
+            trash: Some(trash.clone()),
+            ..Default::default()
+        };
+        let outside = dir.with_file_name("outside");
+        fs::write(&outside, "shared").unwrap();
+        fs::create_dir(root.join("nested")).unwrap();
+        for n in 0..130 {
+            let parent = if n % 2 == 0 {
+                root.clone()
+            } else {
+                root.join("nested")
+            };
+            fs::hard_link(&outside, parent.join(format!("{n}.rcgu.o"))).unwrap();
+        }
+        // Leave the directory nonempty so only the links are cleanup targets.
+        fs::hard_link(&outside, root.join("nested/protected")).unwrap();
+        let mut p = plan(&root, &dir, &fake, permanent);
+        let keep = p
+            .rows
+            .iter()
+            .position(|r| r.relative == Path::new("nested/protected"))
+            .unwrap();
+        p.check(keep, false, false);
+        let (s, _) = p.run(&fake, &Control::default(), true);
+        assert_eq!(
+            (s.delete_count, s.trash_count, s.skipped, s.failed),
+            if permanent {
+                (130, 0, 0, 0)
+            } else {
+                (0, 130, 0, 0)
+            }
+        );
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(root.join("nested")).unwrap().count(), 1);
+        assert_eq!(
+            fs::read_to_string(root.join("nested/protected")).unwrap(),
+            "shared"
+        );
+        assert_eq!(fs::read_to_string(outside).unwrap(), "shared");
+        assert_eq!(fs::read_dir(trash).unwrap().count(), s.trash_count);
+    }
+}
+
+#[test]
+fn external_metadata_change_between_two_link_removals_is_not_ours() {
+    struct ChangeOnSecondCheck {
+        calls: Cell<usize>,
+        path: PathBuf,
+    }
+    impl Platform for ChangeOnSecondCheck {
+        fn volume(&self, root: &Path) -> Result<Volume> {
+            self.calls.set(self.calls.get() + 1);
+            if self.calls.get() == 3 {
+                // Change ctime but restore mode and leave content, mtime and link count intact.
+                let permissions = self.path.metadata()?.permissions();
+                let mut locked = permissions.clone();
+                locked.set_readonly(true);
+                fs::set_permissions(&self.path, locked)?;
+                fs::set_permissions(&self.path, permissions)?;
+            }
+            Fake::default().volume(root)
+        }
+        fn trash(&self, _: &Path) -> Result<()> {
+            panic!("unexpected Trash")
+        }
+    }
+    let (_tmp, root, dir) = setup();
+    let a = root.join("a");
+    fs::write(&a, "a").unwrap();
+    fs::hard_link(&a, root.join("b")).unwrap();
+    let platform = ChangeOnSecondCheck {
+        calls: Cell::new(0),
+        path: a.clone(),
+    };
+    let config = Config {
+        permanent: true,
+        entries: vec![Entry::new(1, root, &dir).unwrap()],
+        ..Default::default()
+    };
+    let p = Plan::prepare(&config, &dir, &[1].into(), &platform).unwrap();
+    let (s, _) = p.run(&platform, &Control::default(), true);
+    assert_eq!((s.delete_count, s.skipped), (1, 1));
+    assert!(a.exists());
+}
+
+#[test]
+fn all_skipped_paths_survive_history_without_the_old_error_limit() {
+    let (_tmp, root, dir) = setup();
+    let fake = Fake::default();
+    for n in 0..130 {
+        fs::write(root.join(format!("entry — {n}")), "old").unwrap();
+    }
+    let p = plan(&root, &dir, &fake, true);
+    for n in 0..130 {
+        fs::write(root.join(format!("entry — {n}")), "longer").unwrap();
+    }
+    let (s, _) = p.run(&fake, &Control::default(), true);
+    assert_eq!((s.skipped, s.failed), (130, 0));
+    history::record(&dir, Some(&s)).unwrap();
+    let saved = serde_json::to_value(&history::load(&dir).unwrap()[0]).unwrap();
+    let paths = saved["skips"]["changed"]
+        .as_array()
+        .expect("grouped changed paths");
+    assert_eq!(paths.len(), 130);
+    for n in 0..130 {
+        assert!(paths.contains(&serde_json::json!(root.join(format!("entry — {n}")))));
+    }
+}
+
+#[test]
+fn new_items_follow_rules_without_entering_replaced_or_unchecked_subtrees() {
+    let (_tmp, root, dir) = setup();
+    let fake = Fake::default();
+    for name in ["sub", "held", "replace"] {
+        fs::create_dir(root.join(name)).unwrap();
+    }
+    fs::write(root.join("sub/keep"), "once").unwrap();
+    fs::write(root.join("unchanged"), "before").unwrap();
+    let mut entry = Entry::new(1, root.clone(), &dir).unwrap();
+    entry.hidden = false;
+    entry.keep.push("*.keep".into());
+    let config = Config {
+        entries: vec![entry],
+        permanent: true,
+        exclusions: vec!["global".into()],
+        ..Default::default()
+    };
+    let mut plan = Plan::prepare(&config, &dir, &[1].into(), &fake).unwrap();
+    for name in ["sub/keep", "held"] {
+        let index = plan
+            .rows
+            .iter()
+            .position(|r| r.relative == Path::new(name))
+            .unwrap();
+        plan.check(index, false, false);
+    }
+    fs::rename(root.join("replace"), dir.with_file_name("moved")).unwrap();
+    fs::create_dir(root.join("replace")).unwrap();
+    fs::create_dir(root.join("new")).unwrap();
+    for name in [
+        "new/new",
+        "sub/new",
+        "sub/file.keep",
+        "held/late",
+        "replace/late",
+        "global",
+        ".hidden",
+    ] {
+        fs::write(root.join(name), name).unwrap();
+    }
+    let control = Control::default();
+    let original = plan.count();
+    plan.include_new(&config, &fake, &control);
+    assert_eq!(control.total(original), plan.count());
+    let (s, _) = plan.run(&fake, &control, true);
+    assert_eq!((s.delete_count, s.skipped, s.failed), (4, 1, 0));
+    for name in [
+        "sub/keep",
+        "sub/file.keep",
+        "held/late",
+        "replace/late",
+        "global",
+        ".hidden",
+    ] {
+        assert!(root.join(name).exists(), "{name}");
+    }
+    for name in ["new", "sub/new", "unchanged"] {
+        assert!(!root.join(name).exists(), "{name}");
+    }
+}
+
+#[test]
+fn additions_to_an_empty_folder_do_not_expand_a_retry() {
+    let (_tmp, root, dir) = setup();
+    let mut fake = Fake::default();
+    let config = Config {
+        entries: vec![Entry::new(1, root.clone(), &dir).unwrap()],
+        ..Default::default()
+    };
+    let mut plan = Plan::prepare(&config, &dir, &[1].into(), &fake).unwrap();
+    assert_eq!(plan.count(), 0);
+    fs::write(root.join("new"), "one").unwrap();
+    let control = Control::default();
+    plan.include_new(&config, &fake, &control);
+    let (s, mut retry) = plan.run(&fake, &control, true);
+    assert_eq!(s.failed, 1);
+    fs::create_dir(&dir).unwrap();
+    fake.trash = Some(dir.clone());
+    fs::write(root.join("later"), "two").unwrap();
+    let control = Control::default();
+    retry.include_new(&config, &fake, &control);
+    let (s, _) = retry.run(&fake, &control, true);
+    assert_eq!(s.trash_count, 1);
+    assert_eq!(fs::read_to_string(dir.join("new")).unwrap(), "one");
+    assert_eq!(fs::read_to_string(root.join("later")).unwrap(), "two");
+}
+
+#[test]
+fn legacy_history_groups_saved_paths_and_preserves_unrelated_errors() {
+    let (_tmp, _root, dir) = setup();
+    let summary = Summary {
+        skipped: 400,
+        failed: 1,
+        errors: vec![
+            "/one".into(),
+            "/two".into(),
+            "/three — permission denied".into(),
+        ],
+        ..Default::default()
+    };
+    fs::create_dir(&dir).unwrap();
+    fs::write(
+        dir.join("history.json"),
+        serde_json::to_string(&[summary]).unwrap(),
+    )
+    .unwrap();
+    let rows = history::load(&dir).unwrap();
+    assert_eq!(rows[0].skipped, 400);
+    assert_eq!(rows[0].skips[&history::Skip::Legacy], ["/one", "/two"]);
+    assert_eq!(rows[0].errors, ["/three — permission denied"]);
+}
+
+#[test]
+fn retry_handles_previous_rollbacks_of_other_hard_links() {
+    let (_tmp, root, dir) = setup();
+    let mut fake = Fake::default();
+    fs::write(root.join("a"), "x").unwrap();
+    fs::hard_link(root.join("a"), root.join("b")).unwrap();
+    let (s, retry) = plan(&root, &dir, &fake, false).run(&fake, &Control::default(), true);
+    assert_eq!(s.failed, 2);
+    fs::create_dir(&dir).unwrap();
+    fake.trash = Some(dir);
+    let (s, _) = retry.run(&fake, &Control::default(), true);
+    assert_eq!((s.trash_count, s.failed, s.skipped), (2, 0, 0));
+    assert_eq!(fs::read_dir(root).unwrap().count(), 0);
+}

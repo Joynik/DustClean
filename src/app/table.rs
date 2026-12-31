@@ -85,16 +85,30 @@ impl Workspace {
                             .child(l.selected()),
                     )
                     .child(div().flex_1())
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(t.muted_foreground)
-                            .child(if self.scans.busy() && n.available == 0 {
-                                l.scanning().to_owned()
-                            } else {
-                                format!("{} {}", bytes(total), l.total())
-                            }),
-                    ),
+                    .when(self.scans.busy(), |d| {
+                        d.child(
+                            h_flex()
+                                .id("folder-scan")
+                                .accessibility_id("folder-scan")
+                                .role(Role::ProgressIndicator)
+                                .aria_label(l.scanning())
+                                .gap_1p5()
+                                .child(gpui_kit::component::spinner::Spinner::new().small())
+                                .child(ui::note(l.scanning(), cx))
+                                .test_support(),
+                        )
+                    })
+                    .when(!self.scans.busy(), |d| {
+                        let label = format!("{} {}", bytes(total), l.total());
+                        d.child(
+                            ui::note(label.clone(), cx)
+                                .id("inventory-total")
+                                .accessibility_id("inventory-total")
+                                .role(Role::Label)
+                                .aria_value(label)
+                                .test_support(),
+                        )
+                    }),
             )
             .child(
                 h_flex()
@@ -243,7 +257,6 @@ impl Workspace {
         let i = data.and_then(|v| v.as_ref().ok());
         let valid = i.is_some();
         let note = match data {
-            _ if self.stale.contains(&id) => l.pending(),
             None => l.scanning(),
             Some(Err(_)) => l.missing(),
             Some(Ok(i)) if i.incomplete > 0 => l.partial(),

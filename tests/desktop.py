@@ -243,6 +243,172 @@ def check_tool_controls(binary, root):
     print("Tool selection and pending input passed")
 
 
+def check_review_additions(binary, root):
+    profile = root / "profile"
+    profile.mkdir()
+    folder = root / "Build"
+    folder.mkdir()
+    (folder / "a").write_text("remove")
+    (folder / "b").write_text("old")
+    (folder / "c").write_text("old")
+    (folder / "d").mkdir()
+    (folder / "d" / "kept").write_text("keep")
+    (profile / "config.toml").write_text(f"""
+version = 1
+permanent = true
+[[entries]]
+id = 1
+name = "Build"
+path = "{folder}"
+directory = true
+keep = ["*.keep"]
+""")
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1016x700",
+               DUSTCLEAN_CONFIG_DIR=str(profile), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            until(lambda: any(not e["disabled"] for e in send("find id:rescan")["elements"]))
+            (folder / "e").write_text("before preview")
+            click("Preview…")
+            until(lambda: len(send("windows")["windows"]) == 2)
+            send('target "DustClean — Preview"')
+            until(lambda: len(send("find role:checkbox")["elements"]) == 6)
+            send("click role:checkbox nth=3")
+            (folder / "d" / "later").write_text("keep subtree")
+            (folder / "b").write_text("changed")
+            (folder / "c").write_text("changed")
+            (folder / "new.keep").write_text("keep rule")
+            (folder / "late").write_text("after preview")
+            click("Delete permanently")
+            until(lambda: len(send("windows")["windows"]) == 1)
+            send("target DustClean")
+            until(lambda: send("find id:done")["elements"])
+            assert not (folder / "late").exists(), "New file survived preview"
+            assert not (folder / "e").exists()
+            assert not (folder / "a").exists()
+            assert (folder / "new.keep").read_text() == "keep rule"
+            assert sorted(f.name for f in (folder / "d").iterdir()) == ["kept", "later"]
+            for name in ["b", "c"]:
+                assert (folder / name).read_text() == "changed"
+            for page in ["result", "history"]:
+                group = 'find "label:File or folder changed · 2"'
+                assert not send(group)["elements"][0]["expanded"]
+                assert all(e["value"] != str(folder / "b") for e in send("find role:label")["elements"])
+                click("File or folder changed · 2")
+                assert send(group)["elements"][0]["expanded"]
+                shown = {e["value"] for e in send("find role:label")["elements"]}
+                assert {str(folder / "b"), str(folder / "c")} <= shown
+                click("File or folder changed · 2")
+                assert not send(group)["elements"][0]["expanded"]
+                if page == "result":
+                    click("Done")
+                    click("History")
+        finally:
+            send("quit")
+    print("New files, review exclusions and grouped skips passed")
+
+
+def check_cleanup_refresh(binary, root):
+    profile = root / "profile"
+    profile.mkdir()
+    sample = root / "Sample"
+    sample.write_text("temporary")
+    folder = root / "Build"
+    folder.mkdir()
+    (folder / "cache").write_bytes(b"x" * 41)
+    (folder / "kept").write_bytes(b"keep")
+    other = root / "Other"
+    other.mkdir()
+    (profile / "config.toml").write_text(f"""
+version = 1
+permanent = true
+preview = false
+consent = true
+[[entries]]
+id = 1
+name = "Sample"
+path = "{sample}"
+directory = false
+[[entries]]
+id = 2
+name = "Other"
+path = "{other}"
+directory = true
+selected = false
+[[entries]]
+id = 3
+name = "Build"
+path = "{folder}"
+directory = true
+keep = ["kept"]
+""")
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="1016x700",
+               DUSTCLEAN_CONFIG_DIR=str(profile), HOME=str(root))
+    with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+        send, until, click = driver(app)
+        try:
+            until(lambda: any(not e["disabled"] for e in send("find id:clean")["elements"]))
+            assert send("find id:inventory-total")["elements"][0]["value"] == "54 B total"
+            other.rename(root / "Moved")
+            click("Delete permanently")
+            click("Done")
+            assert not sample.exists()
+            until(lambda: any(not e["disabled"] for e in send("find id:rescan")["elements"]))
+            assert send("find id:inventory-total")["elements"][0]["value"] == "4 B total"
+            assert (folder / "kept").read_bytes() == b"keep"
+            assert not (folder / "cache").exists()
+            assert send('find "label:Folder or file · Sample"')["elements"][0]["disabled"], "Stale file after cleanup"
+            assert not send('find "label:Folder or file · Other"')["elements"][0]["disabled"], "Unrelated folder rescanned"
+        finally:
+            send("quit")
+    print("Post-cleanup refresh passed")
+
+
+def check_access_denial(binary, root):
+    profile = root / "profile"
+    profile.mkdir()
+    folder = root / "Restricted"
+    folder.mkdir()
+    for name in ("a", "b"):
+        (folder / name).write_text("keep")
+    (profile / "config.toml").write_text(f"""
+version = 1
+permanent = true
+preview = false
+consent = true
+[[entries]]
+id = 1
+name = "Restricted"
+path = "{folder}"
+directory = true
+""")
+    env = dict(os.environ, GPUI_KIT_DRIVER="stdin", GPUI_KIT_DRIVER_SIZE="820x540",
+               DUSTCLEAN_CONFIG_DIR=str(profile), HOME=str(root))
+    folder.chmod(0o555)
+    try:
+        with subprocess.Popen([binary], cwd=root, env=env, text=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as app:
+            send, until, click = driver(app)
+            try:
+                click("Delete permanently")
+                until(lambda: send("find id:allow-once")["elements"] or send("find id:done")["elements"])
+                assert send("find id:allow-once")["elements"], "First permission error did not pause cleanup"
+                assert not (profile / "history.json").exists()
+                send("click id:skip-admin")
+                click("Done")
+                summary = json.loads((profile / "history.json").read_text())[0]
+                assert summary["processed"] == summary["failed"] == 2
+                assert sorted(p.name for p in folder.iterdir()) == ["a", "b"]
+            finally:
+                send("quit")
+    finally:
+        folder.chmod(0o755)
+    print("First access denial and continue without authorization passed")
+
+
 def check_incremental_add(binary, root):
     profile = root / "profile"
     profile.mkdir()
@@ -501,7 +667,8 @@ esac
 
 if __name__ == "__main__":
     for check in (check_tool_controls, check_reset_during_detection, check_progressive_tools,
-                  check_navigation, check_gradle, check_folders, check_incremental_add):
+                  check_navigation, check_gradle, check_folders, check_incremental_add,
+                  check_cleanup_refresh, check_access_denial, check_review_additions):
         with TemporaryDirectory(dir="/private/tmp") as path:
             check(Path(sys.argv[1]).resolve(strict=True), Path(path))
     with TemporaryDirectory(dir="/private/tmp") as path:

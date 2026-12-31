@@ -68,6 +68,7 @@ pub struct Inventory {
     pub eligible: u64,
     pub count: usize,
     pub incomplete: usize,
+    pub(crate) unreadable: Vec<PathBuf>,
     pub items: Vec<Item>,
 }
 
@@ -154,6 +155,11 @@ impl Walk<'_> {
                 Ok(can_delete) => all &= can_delete,
                 Err(_) => {
                     self.result.incomplete += 1;
+                    if self.details {
+                        self.result
+                            .unreadable
+                            .push(self.entry.path.join(base).join(name));
+                    }
                     all = false;
                 }
             }

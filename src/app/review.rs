@@ -414,7 +414,7 @@ impl Render for Review {
         });
         let by_size = self.by_size;
         let owner = cx.weak_entity();
-        let permanent = self.selection.delete_count > 0;
+        let permanent = self.selection.delete_count > 0 || self.plan.may_delete_permanently();
         let kept = self.selection.kept_bytes;
         let sort = Button::new("sort")
             .icon(Icon::new(Glyph::ArrowUpDown))
@@ -530,7 +530,13 @@ impl Render for Review {
                             Button::new("review-clean")
                                 .when(permanent, |b| b.danger())
                                 .when(!permanent, |b| b.primary())
-                                .disabled(stale || (self.selection.trash_count == 0 && !permanent))
+                                .disabled(
+                                    stale
+                                        || (self.selection.trash_count
+                                            + self.selection.delete_count
+                                            == 0
+                                            && !self.plan.can_add()),
+                                )
                                 .icon(Icon::new(if permanent {
                                     Glyph::Eraser
                                 } else {

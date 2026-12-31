@@ -1,6 +1,9 @@
+mod additions;
+mod admin;
+mod links;
 use crate::{
     folders::{inspect, inventory::resolve, scan, validate_root},
-    history::Summary,
+    history::{Skip, Summary},
     platform::{Platform, Volume},
     storage::{Config, Revision, Store},
 };
@@ -25,6 +28,7 @@ pub(crate) struct Stamp {
     modified: (i64, i64),
     changed: (i64, i64),
     mode: u16,
+    links: u16,
     size: i64,
     flags: u32,
 }
@@ -38,6 +42,11 @@ impl Stamp {
             modified: (s.st_mtime, s.st_mtime_nsec),
             changed: (s.st_ctime, s.st_ctime_nsec),
             mode: s.st_mode,
+            links: if FileType::from_raw_mode(s.st_mode) == FileType::RegularFile {
+                s.st_nlink
+            } else {
+                0
+            },
             size: s.st_size,
             flags: s.st_flags,
         }
@@ -101,9 +110,14 @@ pub struct Plan {
     pub rows: Vec<Row>,
     pub warnings: Vec<String>,
     pub incomplete: usize,
+    unreadable: Vec<PathBuf>,
+    folders: Vec<additions::Scope>,
+    kept: HashSet<PathBuf>,
+    unknown_drives: Vec<PathBuf>,
     dir: PathBuf,
     targets: Vec<String>,
     revision: Revision,
+    pub permission_denied: bool,
 }
 impl Plan {
     pub fn prepare(
@@ -129,6 +143,7 @@ impl Plan {
             let root = Arc::new(e.path.clone());
             let Ok((_, identity)) = inspect(&root) else {
                 plan.incomplete += 1;
+                plan.unreadable.push(e.path.clone());
                 continue;
             };
             let volume = platform
@@ -138,36 +153,31 @@ impl Plan {
                 .map(Arc::new);
             if volume.is_none() {
                 plan.warnings.push(e.name.clone());
+                plan.unknown_drives.push(e.path.clone());
             }
             let Ok(i) = scan(e, &config.exclusions, dir, true) else {
                 plan.incomplete += 1;
+                plan.unreadable.push(e.path.clone());
                 continue;
             };
             if !inspect(&root).is_ok_and(|(_, current)| current == identity) {
                 plan.incomplete += 1;
+                plan.unreadable.push(e.path.clone());
                 continue;
             }
             plan.incomplete += i.incomplete;
-            for item in i.items {
-                let path = if e.directory {
-                    root.join(&item.relative)
-                } else {
-                    e.path.clone()
-                };
-                plan.rows.push(Row {
-                    id: e.id,
-                    path,
-                    relative: item.relative,
-                    directory: item.directory,
-                    eligible: item.eligible,
-                    checked: item.eligible && volume.is_some(),
-                    size: item.bytes,
-                    stamp: item.stamp,
-                    root: root.clone(),
-                    identity,
-                    volume: volume.clone(),
-                    permanent: config.permanent || volume.as_ref().is_some_and(|v| v.external),
-                });
+            plan.unreadable.extend(i.unreadable);
+            let scope = additions::Scope {
+                id: e.id,
+                root,
+                identity,
+                permanent: config.permanent || volume.as_ref().is_some_and(|v| v.external),
+                volume,
+            };
+            plan.rows
+                .extend(i.items.into_iter().map(|item| scope.row(item, e.directory)));
+            if e.directory && scope.volume.is_some() {
+                plan.folders.push(scope);
             }
         }
         plan.rows.sort_by(|a, b| a.path.cmp(&b.path));
@@ -181,6 +191,11 @@ impl Plan {
     }
     pub fn check(&mut self, index: usize, value: bool, exclude: bool) {
         let path = self.rows[index].path.clone();
+        if value {
+            self.kept.retain(|p| !p.starts_with(&path));
+        } else {
+            self.kept.insert(path.clone());
+        }
         for row in &mut self.rows {
             if row.eligible
                 && (row.path.starts_with(&path) || (!value && path.starts_with(&row.path)))
@@ -226,16 +241,45 @@ impl Plan {
     pub fn count(&self) -> usize {
         self.rows.iter().filter(|r| r.checked).count()
     }
-    pub fn run(
+    pub fn run(self, platform: &impl Platform, control: &Control, notice: bool) -> (Summary, Self) {
+        self.execute(platform, control, notice, None)
+    }
+
+    pub fn run_interactive(
+        self,
+        platform: &impl Platform,
+        control: &Control,
+        prompt: &'static str,
+    ) -> (Summary, Self) {
+        self.execute(
+            platform,
+            control,
+            true,
+            Some(&|| admin::Session::open(control, prompt)),
+        )
+    }
+
+    fn execute(
         mut self,
         platform: &impl Platform,
         control: &Control,
         notice: bool,
+        mut authorize: Option<&dyn Fn() -> Result<admin::Session>>,
     ) -> (Summary, Self) {
+        let mut session = None;
+        self.permission_denied = false;
         let started = Instant::now();
         let mut result = Summary::start(std::mem::take(&mut self.targets), false);
-        result.skipped = self.incomplete + self.warnings.len();
-        result.errors = std::mem::take(&mut self.warnings);
+        for path in self.unreadable.drain(..) {
+            result.skip(Skip::Scan, &path);
+        }
+        for path in self.unknown_drives.drain(..) {
+            result.skip(Skip::Drive, &path);
+        }
+        self.warnings.clear();
+        self.kept.clear();
+        self.folders.clear();
+        let mut links = links::Links::default();
         self.incomplete = 0;
         let mut changed = HashSet::new();
         let mut failures = vec![];
@@ -251,15 +295,57 @@ impl Plan {
                 break;
             }
             control.start(&row.path.display().to_string());
-            let outcome =
-                if !self.revision.current(&self.dir) || row.external().is_some() && !notice {
-                    Ok(false)
-                } else {
-                    let touched = changed.contains(&row.path);
-                    remove(&mut row, &self.dir, platform, touched, &mut result)
-                };
+            let touched = changed.contains(&row.path);
+            links.apply(&mut row.stamp);
+            let mut outcome = if !self.revision.current(&self.dir) {
+                Ok(Some(Skip::Settings))
+            } else if row.external().is_some() && !notice {
+                Ok(Some(Skip::Drive))
+            } else {
+                remove(
+                    &mut row,
+                    &self.dir,
+                    platform,
+                    touched,
+                    &mut result,
+                    &mut links,
+                    None,
+                )
+            };
+            if outcome.as_ref().is_err_and(access_denied) {
+                if let Some(open) = authorize.take()
+                    && control.ask_permission()
+                    && !control.stopped()
+                {
+                    match open() {
+                        Ok(worker) => session = Some(worker),
+                        Err(e) => result.error(e.to_string()),
+                    }
+                }
+                if control.stopped() {
+                    result.stopped = true;
+                    break;
+                }
+                // The immutable plan may have gone stale during the system prompt.
+                if let Some(worker) = &mut session {
+                    outcome = if self.revision.current(&self.dir) {
+                        remove(
+                            &mut row,
+                            &self.dir,
+                            platform,
+                            touched,
+                            &mut result,
+                            &mut links,
+                            Some(worker),
+                        )
+                    } else {
+                        Ok(Some(Skip::Settings))
+                    };
+                }
+                self.permission_denied |= outcome.is_err();
+            }
             match outcome {
-                Ok(true) => {
+                Ok(None) => {
                     changed.insert(row.path.parent().unwrap_or(Path::new("")).to_owned());
                     if row.permanent {
                         result.deleted += row.size;
@@ -269,18 +355,19 @@ impl Plan {
                         result.trash_count += 1;
                     }
                 }
-                Ok(false) => {
-                    result.skipped += 1;
-                    result.error(row.path.display().to_string());
-                }
+                Ok(Some(reason)) => result.skip(reason, &row.path),
                 Err(err) => {
                     result.failed += 1;
                     result.error(format!("{} — {err}", row.path.display()));
+                    links.on_failure(&mut row.stamp);
                     failures.push(row);
                 }
             }
             result.processed += 1;
             control.advance();
+        }
+        for row in &mut failures {
+            links.apply(&mut row.stamp);
         }
         failures.reverse();
         self.rows = failures;
@@ -294,9 +381,34 @@ impl Plan {
 pub struct Control {
     stop: AtomicBool,
     completed: AtomicUsize,
+    extra: AtomicUsize,
     task: std::sync::Mutex<String>,
+    permission: std::sync::Mutex<Option<std::sync::mpsc::Sender<bool>>>,
 }
 impl Control {
+    fn ask_permission(&self) -> bool {
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let Ok(mut pending) = self.permission.lock() else {
+                return false;
+            };
+            if self.stopped() {
+                return false;
+            }
+            *pending = Some(tx);
+        }
+        rx.recv().unwrap_or(false)
+    }
+    pub fn awaiting_permission(&self) -> bool {
+        self.permission.lock().is_ok_and(|reply| reply.is_some())
+    }
+    pub fn answer_permission(&self, granted: bool) {
+        if let Ok(mut pending) = self.permission.lock()
+            && let Some(reply) = pending.take()
+        {
+            let _ = reply.send(granted);
+        }
+    }
     pub fn start(&self, name: &str) {
         if let Ok(mut task) = self.task.lock() {
             name.clone_into(&mut task)
@@ -308,11 +420,15 @@ impl Control {
     pub fn advance(&self) {
         self.completed.fetch_add(1, Ordering::Relaxed);
     }
+    pub fn total(&self, original: usize) -> usize {
+        original + self.extra.load(Ordering::Relaxed)
+    }
     pub fn completed(&self) -> usize {
         self.completed.load(Ordering::Relaxed)
     }
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Release)
+        self.stop.store(true, Ordering::Release);
+        self.answer_permission(false);
     }
     pub fn stopped(&self) -> bool {
         self.stop.load(Ordering::Acquire)
@@ -324,40 +440,48 @@ const DIR: OFlags = OFlags::DIRECTORY
     .union(OFlags::CLOEXEC)
     .union(OFlags::RDONLY);
 
+fn access_denied(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<rustix::io::Errno>(),
+        Some(&rustix::io::Errno::PERM | &rustix::io::Errno::ACCESS)
+    ) || e
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
 fn remove(
     row: &mut Row,
     dir: &Path,
     platform: &impl Platform,
     child_removed: bool,
     result: &mut Summary,
-) -> Result<bool> {
+    links: &mut links::Links,
+    mut admin: Option<&mut admin::Session>,
+) -> Result<Option<Skip>> {
     validate_root(&row.root, dir)?;
     let Some(expected) = &row.volume else {
-        return Ok(false);
+        return Ok(Some(Skip::Drive));
     };
-    if !inspect(&row.root).is_ok_and(|(_, i)| i == row.identity)
-        || !platform.volume(&row.root).is_ok_and(|v| v == **expected)
-    {
-        return Ok(false);
+    match inspect(&row.root) {
+        Ok((_, identity)) if identity == row.identity => (),
+        Ok(_) => return Ok(Some(Skip::Changed)),
+        Err(e) if access_denied(&e) => return Err(e),
+        _ => return Ok(Some(Skip::Missing)),
+    }
+    if !platform.volume(&row.root).is_ok_and(|v| v == **expected) {
+        return Ok(Some(Skip::Drive));
     }
     let (parent, stat) = match resolve(&row.path) {
         Ok(data) => data,
-        Err(e)
-            if matches!(
-                e.downcast_ref::<rustix::io::Errno>(),
-                Some(&rustix::io::Errno::PERM | &rustix::io::Errno::ACCESS)
-            ) =>
-        {
-            return Err(e);
-        }
-        Err(_) => return Ok(false),
+        Err(e) if access_denied(&e) => return Err(e),
+        Err(_) => return Ok(Some(Skip::Missing)),
     };
     if !row.stamp.matches(
         Stamp::new(&stat, &fs::fstat(&parent)?),
         child_removed,
         false,
     ) {
-        return Ok(false);
+        return Ok(Some(Skip::Changed));
     }
     if row.directory {
         let folder = fs::openat(
@@ -368,7 +492,7 @@ fn remove(
         )?;
         for entry in Dir::read_from(&folder)? {
             if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
-                return Ok(false);
+                return Ok(Some(Skip::NotEmpty));
             }
         }
     }
@@ -382,25 +506,42 @@ fn remove(
         unsafe { libc::arc4random() },
         unsafe { libc::arc4random() }
     );
-    fs::mkdirat(&parent, &token, Mode::RWXU)?;
-    let staged = base.join(&token).join(name);
-    let operation = (|| -> Result<bool> {
-        let stage = fs::openat(&parent, &token, DIR, Mode::empty())?;
-        fs::renameat_with(&parent, name, &stage, name, RenameFlags::NOREPLACE)?;
-        let commit = (|| -> Result<bool> {
+    let before = row.stamp;
+    let watch = links::Links::watch(&parent, name, before);
+    let alternate = if admin.is_some() {
+        Some(admin::create_stage(base, &token, stat.st_dev)?)
+    } else {
+        fs::mkdirat(&parent, &token, Mode::RWXU)?;
+        None
+    };
+    let (stage_parent, location) = alternate
+        .as_ref()
+        .map_or((&parent, base), |(handle, location)| {
+            (handle, location.as_path())
+        });
+    let staging = location.join(&token);
+    let staged = staging.join(name);
+    let operation = (|| -> Result<Option<Skip>> {
+        let stage = fs::openat(stage_parent, &token, DIR, Mode::empty())?;
+        if let Some(worker) = &mut admin {
+            worker.stage(&row.path, row.stamp, &staging, &fs::fstat(&stage)?)?;
+        } else {
+            fs::renameat_with(&parent, name, &stage, name, RenameFlags::NOREPLACE)?;
+        }
+        let commit = (|| -> Result<Option<Skip>> {
             let actual = fs::statat(&stage, name, AtFlags::SYMLINK_NOFOLLOW)?;
             let container = fs::fstat(&stage)?;
             if !row
                 .stamp
                 .matches(Stamp::new(&actual, &container), child_removed, true)
             {
-                return Ok(false);
+                return Ok(Some(Skip::Changed));
             }
             if row.directory {
                 let folder = fs::openat(&stage, name, DIR, Mode::empty())?;
                 for entry in Dir::read_from(&folder)? {
                     if !matches!(entry?.file_name().to_bytes(), b"." | b"..") {
-                        return Ok(false);
+                        return Ok(Some(Skip::NotEmpty));
                     }
                 }
             }
@@ -420,32 +561,48 @@ fn remove(
                     || current.st_dev != actual.st_dev
                     || current.st_ino != actual.st_ino
                 {
-                    return Ok(false);
+                    return Ok(Some(Skip::Changed));
                 }
                 platform.trash(&staged)?;
             }
-            Ok(true)
+            Ok(None)
         })();
-        if !matches!(commit, Ok(true)) {
+        let committed = matches!(commit, Ok(None));
+        if committed && let Some(fd) = watch.as_ref() {
+            links.record(fd, before, row.permanent);
+        }
+        if let Some(worker) = admin {
+            if let Err(e) = worker.finish(committed) {
+                if !committed {
+                    anyhow::bail!("Recovery: {} — {e}", staged.display());
+                }
+                result.error(e.to_string());
+            }
+        } else if !committed {
             fs::renameat_with(&stage, name, &parent, name, RenameFlags::NOREPLACE)
                 .with_context(|| format!("Recovery: {}", staged.display()))?;
+        }
+        if !committed {
             let restored = Stamp::new(
                 &fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?,
                 &fs::fstat(&parent)?,
             );
             if row.stamp.matches(restored, child_removed, true) {
                 row.stamp.changed = restored.changed;
+                if let Some(fd) = watch.as_ref() {
+                    links.record(fd, before, false);
+                }
             }
         }
         commit
     })();
-    let cleanup = fs::unlinkat(&parent, &token, AtFlags::REMOVEDIR);
+    let cleanup = fs::unlinkat(stage_parent, &token, AtFlags::REMOVEDIR);
     // A staging directory can acquire unrelated files. Never retry a committed
     // operation or remove those files to make directory cleanup succeed.
     if let Err(e) = cleanup {
         result.error(format!(
             "{} — Temporary directory remains: {e}",
-            base.join(&token).display()
+            staging.display()
         ));
     }
     operation

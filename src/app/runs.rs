@@ -1,3 +1,4 @@
+mod skips;
 use super::*;
 
 #[derive(Default)]
@@ -11,6 +12,8 @@ pub(super) struct Run {
     pub pending: Option<Plan>,
     pub retry: Option<Plan>,
     pub output: String,
+    refresh: HashSet<u64>,
+    expanded: HashSet<(usize, history::Skip)>,
 }
 impl Run {
     pub fn busy(&self) -> bool {
@@ -20,18 +23,19 @@ impl Run {
 pub(super) fn notice(plan: &Plan, selection: &Selection, l: Text, cx: &App) -> Div {
     let t = cx.theme();
     let mut body = v_flex().flex_shrink_0();
-    if !selection.drives.is_empty() || !plan.warnings.is_empty() {
+    let drives = selection
+        .drives
+        .iter()
+        .map(String::as_str)
+        .chain(plan.folder_drives())
+        .collect::<std::collections::BTreeSet<_>>();
+    if !drives.is_empty() || !plan.warnings.is_empty() {
         let mut warnings = v_flex()
             .id("drive-warnings")
             .max_h(px(86.))
             .overflow_y_scroll();
-        if !selection.drives.is_empty() {
-            let names = selection
-                .drives
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
+        if !drives.is_empty() {
+            let names = drives.into_iter().collect::<Vec<_>>().join(", ");
             warnings =
                 warnings.child(ui::alert(l.external().replace("{}", &names), cx).items_start());
         }
@@ -50,6 +54,9 @@ pub(super) fn notice(plan: &Plan, selection: &Selection, l: Text, cx: &App) -> D
             );
         }
         body = body.child(warnings);
+    }
+    if plan.can_add() {
+        body = body.child(ui::info(l.include_new(), cx).px_5().py_1());
     }
     body.child(
         h_flex()
@@ -108,9 +115,13 @@ impl Workspace {
             return false;
         }
         let announced = self.selected_drives();
-        let undisclosed = plan.drives().iter().any(|drive| {
-            self.page != Page::Folders || self.run.retried || !announced.contains(drive)
-        });
+        let undisclosed = plan
+            .drives()
+            .into_iter()
+            .chain(plan.folder_drives())
+            .any(|drive| {
+                self.page != Page::Folders || self.run.retried || !announced.contains(&drive)
+            });
         if !reviewed
             && (undisclosed
                 || self.config.permanent && !self.config.consent
@@ -127,14 +138,24 @@ impl Workspace {
             .filter(|r| r.checked)
             .map(|r| r.id)
             .collect::<HashSet<_>>();
-        self.stale.extend(ids);
+        self.run.refresh = ids;
+        let refresh = (reviewed && !self.run.retried && plan.can_add()).then(|| {
+            self.run.refresh.extend(plan.folder_ids());
+            self.config.clone()
+        });
+        let scanning = self.text().scanning();
+        let prompt = self.text().admin_prompt();
         self.revision += 1;
         self.run.retry = None;
         self.run.output.clear();
         self.start_job(
             count,
             move |control| {
-                let (result, retry) = plan.run(&Mac, control, true);
+                if let Some(config) = refresh {
+                    control.start(scanning);
+                    plan.include_new(&config, &Mac, control);
+                }
+                let (result, retry) = plan.run_interactive(&Mac, control, prompt);
                 (
                     result,
                     (retry.count() > 0).then_some(retry),
@@ -162,6 +183,7 @@ impl Workspace {
         let control = Arc::new(Control::default());
         self.run.closing = false;
         self.run.quit = false;
+        self.run.expanded.clear();
         self.run.active = Some((control.clone(), count));
         self.run.result = None;
         self.error = None;
@@ -187,6 +209,9 @@ impl Workspace {
                 }
                 if s.run.quit {
                     cx.quit()
+                } else if !s.run.refresh.is_empty() {
+                    let ids = std::mem::take(&mut s.run.refresh);
+                    s.refresh_cleaned(&ids, cx);
                 }
                 cx.notify()
             })
@@ -200,14 +225,17 @@ impl Workspace {
             .on_click(cx.listener(|s, _, _, cx| {
                 if let Some(store) = &s.store {
                     match history::record(&store.dir, None) {
-                        Ok(v) => s.run.history = v,
+                        Ok(v) => {
+                            s.run.history = v;
+                            s.run.expanded.clear();
+                        }
                         Err(e) => s.error = Some(e.to_string()),
                     }
                     cx.notify()
                 }
             }))
     }
-    fn report(&self, r: &Summary, cx: &App) -> Div {
+    fn report(&self, index: usize, r: &Summary, cx: &Context<Self>) -> Div {
         let l = self.text();
         let t = cx.theme();
         let (status, icon, color) = if r.stopped {
@@ -310,6 +338,15 @@ impl Workspace {
                 .iter()
                 .map(|size| format!("{} {size}", l.reclaimed())),
         )
+        .children(
+            r.skips
+                .iter()
+                .map(|(&reason, paths)| self.skipped_paths(index, reason, paths.len(), cx)),
+        )
+        .when(
+            !r.tools && r.skipped > r.skips.values().map(Vec::len).sum::<usize>(),
+            |d| d.child(ui::note(l.saved_paths(), cx)),
+        )
         .children(r.errors.iter().map(|e| {
             ui::alert(
                 if e.starts_with('/') && !e.contains(" — ") {
@@ -348,8 +385,8 @@ impl Workspace {
                         .min_h_0()
                         .px_5()
                         .overflow_y_scroll()
-                        .children(self.run.history.iter().map(|r| {
-                            self.report(r, cx)
+                        .children(self.run.history.iter().enumerate().map(|(i, r)| {
+                            self.report(i + 1, r, cx)
                                 .border_b_1()
                                 .border_color(cx.theme().border)
                         })),
@@ -362,6 +399,7 @@ impl Workspace {
         if let Some((control, count)) = &self.run.active {
             w.request_animation_frame();
             let done = control.completed();
+            let count = control.total(*count);
             let progress = v_flex()
                 .flex_1()
                 .min_h_0()
@@ -381,14 +419,14 @@ impl Workspace {
                             d.child(gpui_kit::component::spinner::Spinner::new())
                         }),
                 )
-                .when(self.page != Page::Tools && *count > 0, |d| {
+                .when(self.page != Page::Tools && count > 0, |d| {
                     d.child(
                         div().h(px(6.)).rounded_full().bg(cx.theme().border).child(
                             div()
                                 .h_full()
                                 .rounded_full()
                                 .bg(cx.theme().primary)
-                                .w(relative((done as f32 / *count as f32).min(1.))),
+                                .w(relative((done as f32 / count as f32).min(1.))),
                         ),
                     )
                 })
@@ -428,6 +466,51 @@ impl Workspace {
                                 })),
                         ),
                 );
+            }
+            if control.awaiting_permission() {
+                let allow = control.clone();
+                let skip = control.clone();
+                let stop = control.clone();
+                return body
+                    .child(
+                        ui::panel(cx)
+                            .mx_5()
+                            .mb_5()
+                            .py_3()
+                            .gap_1p5()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(Glyph::CircleAlert)
+                                            .text_color(cx.theme().primary),
+                                    )
+                                    .child(ui::heading(l.denied())),
+                            )
+                            .child(ui::note(l.admin_hint(), cx)),
+                    )
+                    .child(
+                        ui::footer(cx)
+                            .flex_wrap()
+                            .child(
+                                Button::new("stop")
+                                    .danger()
+                                    .label(l.stop())
+                                    .on_click(move |_, _, _| stop.stop()),
+                            )
+                            .child(div().flex_1())
+                            .child(
+                                Button::new("skip-admin")
+                                    .label(l.skip_admin())
+                                    .on_click(move |_, _, _| skip.answer_permission(false)),
+                            )
+                            .child(
+                                Button::new("allow-once")
+                                    .primary()
+                                    .label(l.allow_once())
+                                    .on_click(move |_, _, _| allow.answer_permission(true)),
+                            ),
+                    );
             }
             let control = control.clone();
             return body.child(
@@ -471,7 +554,10 @@ impl Workspace {
                                 } else {
                                     l.clean()
                                 })
-                                .disabled(selection.trash_count + selection.delete_count == 0)
+                                .disabled(
+                                    selection.trash_count + selection.delete_count == 0
+                                        && !p.can_add(),
+                                )
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if consent {
                                         let mut c = s.config.clone();
@@ -488,20 +574,12 @@ impl Workspace {
                 );
         }
         if let Some(r) = &self.run.result {
-            let denied = self.run.retried
-                && self.run.retry.is_some()
-                && r.errors.iter().any(|e| {
-                    e.contains("denied")
-                        || e.contains("permitted")
-                        || e.contains("permission")
-                        || e.contains("257")
-                        || e.contains("513")
-                });
+            let denied = self
+                .run
+                .retry
+                .as_ref()
+                .is_some_and(|plan| plan.permission_denied);
             let mut actions = ui::footer(cx).flex_wrap();
-            if denied {
-                actions=actions.child(Button::new("request-access").label(l.access()).on_click(cx.listener(|s,_,_,cx|s.authorize_retry(cx))))
-                    .child(Button::new("access").label(l.permission()).on_click(|_,_,cx|cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")));
-            }
             if !self.tools.retry.is_empty() {
                 actions = actions.child(Button::new("retry-tools").label(l.retry()).on_click(
                     cx.listener(|s, _, _, cx| {
@@ -542,12 +620,20 @@ impl Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(self.report(r, cx))
+                        .child(self.report(0,r, cx))
                         .when(!self.run.output.is_empty(), |d| {
                             d.child(ui::heading(l.output()))
                                 .child(ui::output(self.run.output.clone(), cx))
                         })
-                        .when(denied, |d| d.child(ui::info(l.access_hint(), cx))),
+                        .when(denied, |d| {
+                            d.child(ui::info(l.privacy_hint(), cx)).child(
+                                h_flex().flex_wrap().gap_2()
+                                    .child(Button::new("request-access").label(l.access())
+                                        .on_click(cx.listener(|s,_,_,cx| s.authorize_retry(cx))))
+                                    .child(Button::new("access").label(l.permission())
+                                        .on_click(|_,_,cx| cx.open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")))
+                            )
+                        }),
                 )
                 .child(actions);
         }

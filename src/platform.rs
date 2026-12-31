@@ -63,7 +63,13 @@ impl Platform for Mac {
             let url = NSURL::from_file_path(path).context("Invalid path")?;
             NSFileManager::defaultManager()
                 .trashItemAtURL_resultingItemURL_error(&url, None)
-                .map_err(|e| anyhow::anyhow!("{e}"))
+                .map_err(|e| match (e.domain().to_string().as_str(), e.code()) {
+                    ("NSCocoaErrorDomain", 257 | 513) | ("NSPOSIXErrorDomain", 1 | 13) => {
+                        std::io::Error::new(std::io::ErrorKind::PermissionDenied, e.to_string())
+                            .into()
+                    }
+                    _ => anyhow::anyhow!("{e}"),
+                })
         })
     }
 }

@@ -29,8 +29,9 @@ To install manually, download the DMG from
    subfolder such as `Archive` or limit cleanup to files older than 30 days.
 2. Choose **Preview…** to see what will go and what will stay. Uncheck a file to keep it this time,
    or choose **Always exclude** to keep it on future runs.
-3. Check the destination and confirm. DustClean leaves the folder itself in place. Open **History**
-   to see the results of your last ten cleanups.
+3. Check the destination and confirm. DustClean includes new files that match your rules when you
+   confirm. It leaves the folder itself in place. In **History**, expand a reason to see which files
+   DustClean skipped.
 
 On your Mac’s internal drive, DustClean moves files to Trash by default. Empty Trash when you’re
 ready to reclaim the space. **On external drives, DustClean deletes files permanently.** It shows

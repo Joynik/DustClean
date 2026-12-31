@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.3.2 — 2026-12-31
+
+### Added
+
+- Expand a reason in results or History to see all skipped paths and copy any path.
+- At the first file permission error, choose whether to allow administrator access for this cleanup.
+  DustClean keeps your selected destination and asks only once per run.
+
+### Changed
+
+- Confirming a preview now includes new files that match your rules. Unchecked items and excluded
+  folders stay protected.
+
+### Fixed
+
+- Clean selected hard links in one pass, including shared build files in Cargo caches.
+- Refresh affected folder sizes after cleanup, including stopped and partial runs. A spinner in the
+  header shows when a scan is in progress.
+
 ## 0.3.1 — 2026-12-30
 
 ### Fixed
